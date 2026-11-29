@@ -2690,8 +2690,15 @@ client.on(Events.MessageCreate, async (message) => {
     return;
   }
 
-  // 2. Respon AI jika bot di-mention langsung di channel umum
-  if (message.mentions.has(client.user) && !message.mentions.everyone) {
+  // 2. Respon AI HANYA jika user secara eksplisit mengetik mention @FlyBot di isi pesan
+  // (Abaikan reply ke pesan bot, mention role yang dimiliki bot, atau @everyone/@here agar AI tidak nyaut sendiri)
+  const explicitBotMentionRegex = new RegExp(`<@!?${client.user.id}>`);
+  const isExplicitlyMentioned =
+    explicitBotMentionRegex.test(message.content) &&
+    !message.mentions.everyone &&
+    message.mentions.has(client.user, { ignoreRoles: true, ignoreRepliedUser: true, ignoreEveryone: true });
+
+  if (isExplicitlyMentioned) {
     const cleanPrompt = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim();
 
     if (!cleanPrompt) {
