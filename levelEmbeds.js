@@ -105,8 +105,9 @@ async function dispatchLevelUpAndAchievements(guild, member, user, fallbackChann
   };
 
   const ctx = { member: memberObj || member, user, guild };
+  const { isFeatureDisabled } = require('./featureToggleHelper');
 
-  if (result.leveledUp) {
+  if (result.leveledUp && !isFeatureDisabled(guild.id, 'level')) {
     // Sinkronkan role level (Role Level 1 s/d Level 99, atau Level MAX)
     if (memberObj) {
       await syncMemberLevelRole(guild, memberObj, result.newLevel).catch(console.error);
@@ -137,7 +138,7 @@ async function dispatchLevelUpAndAchievements(guild, member, user, fallbackChann
     }
   }
 
-  if (result.newAchievements && result.newAchievements.length > 0) {
+  if (result.newAchievements && result.newAchievements.length > 0 && !isFeatureDisabled(guild.id, 'achievement')) {
     const totalAch = Array.isArray(userData.achievements) ? userData.achievements.length : 0;
 
     // Sinkronkan role achievement (Role Achievement 1/100 s/d 99/100, atau Achievement MAX)

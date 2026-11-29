@@ -109,9 +109,16 @@ const FEATURE_CATALOG = [
   {
     key: 'level',
     label: 'Leveling & XP Notif',
-    configIds: ['levelUpId'],
-    keywords: ['level-up', 'levelup', 'rank-notif'],
+    configIds: ['levelsId', 'levelUpId'],
+    keywords: ['levels', 'level-up', 'levelup', 'rank-notif'],
     type: 'level',
+  },
+  {
+    key: 'achievement',
+    label: 'Achievements (Prestasi Notif)',
+    configIds: ['achievementsId'],
+    keywords: ['achievements', 'achievement', 'prestasi'],
+    type: 'achievement',
   },
   {
     key: 'voicehub',
@@ -249,6 +256,12 @@ async function findFeatureChannels(guild, def) {
       if (lvlCfg?.levelUpChannel && allChannels.has(lvlCfg.levelUpChannel)) {
         found.set(lvlCfg.levelUpChannel, allChannels.get(lvlCfg.levelUpChannel));
       }
+    } else if (def.key === 'achievement') {
+      const { getLevelConfig } = require('./levelingHelper');
+      const lvlCfg = getLevelConfig(guild.id);
+      if (lvlCfg?.achievementChannel && allChannels.has(lvlCfg.achievementChannel)) {
+        found.set(lvlCfg.achievementChannel, allChannels.get(lvlCfg.achievementChannel));
+      }
     } else if (def.key === 'streamer') {
       const { getGuildStreamerConfig } = require('./streamerHelper');
       const sId = getGuildStreamerConfig(guild.id)?.channelId;
@@ -327,6 +340,9 @@ async function disableFeature(guild, featureKey) {
     } else if (def.key === 'level') {
       const { setLevelConfig } = require('./levelingHelper');
       setLevelConfig(guild.id, { levelUpChannel: null });
+    } else if (def.key === 'achievement') {
+      const { setLevelConfig } = require('./levelingHelper');
+      setLevelConfig(guild.id, { achievementChannel: null });
     } else if (def.key === 'sambungkata') {
       const { setGameConfig } = require('./gameHelper');
       setGameConfig(guild.id, { sambungKataChannelId: null });
@@ -397,16 +413,67 @@ async function enableFeature(guild, featureKey) {
     setTemplateConfig(guild.id, { channels: chCfg });
     createdChannel = res.coinChannel;
   } else if (def.key === 'level') {
-    const category = await getOrCreateCategory(guild, 'NOTIFIKASI');
+    const channels = await guild.channels.fetch().catch(() => guild.channels.cache);
+    let category = channels.find(
+      (c) => c && c.type === ChannelType.GuildCategory && (c.name.toLowerCase().includes('notify') || c.name.toLowerCase().includes('notifikasi'))
+    );
+    if (!category) {
+      category = await getOrCreateCategory(guild, '───────Notify───────');
+    }
     createdChannel = await getOrCreateChannel(guild, {
-      name: '📈︱level-up',
+      name: '🏆︱levels',
       type: ChannelType.GuildText,
       parentId: category.id,
     });
+    const lvlMsgs = await createdChannel.messages.fetch({ limit: 5 }).catch(() => null);
+    if (!lvlMsgs || lvlMsgs.size === 0) {
+      const lvlEmbed = new EmbedBuilder()
+        .setColor(0x57F287)
+        .setTitle('🔝 Papan Notifikasi Naik Level (Level Up)')
+        .setDescription(
+          'Setiap pesan dan aktivitas kamu di server menghasilkan XP!\n' +
+          'Notifikasi kenaikan level member akan disiarkan secara otomatis di channel ini.\n\n' +
+          '• Cek profil & statistik level kamu: `/profile`\n' +
+          '• Lihat peringkat leaderboard server: `/leaderboard`'
+        )
+        .setFooter({ text: 'Notifikasi Otomatis Leveling Server' });
+      await createdChannel.send({ embeds: [lvlEmbed] }).catch(() => {});
+    }
+    chCfg.levelsId = createdChannel.id;
     chCfg.levelUpId = createdChannel.id;
     setTemplateConfig(guild.id, { channels: chCfg });
     const { setLevelConfig } = require('./levelingHelper');
     setLevelConfig(guild.id, { levelUpChannel: createdChannel.id });
+  } else if (def.key === 'achievement') {
+    const channels = await guild.channels.fetch().catch(() => guild.channels.cache);
+    let category = channels.find(
+      (c) => c && c.type === ChannelType.GuildCategory && (c.name.toLowerCase().includes('notify') || c.name.toLowerCase().includes('notifikasi'))
+    );
+    if (!category) {
+      category = await getOrCreateCategory(guild, '───────Notify───────');
+    }
+    createdChannel = await getOrCreateChannel(guild, {
+      name: '🏆︱achievements',
+      type: ChannelType.GuildText,
+      parentId: category.id,
+    });
+    const achMsgs = await createdChannel.messages.fetch({ limit: 5 }).catch(() => null);
+    if (!achMsgs || achMsgs.size === 0) {
+      const achEmbed = new EmbedBuilder()
+        .setColor(0xFEE75C)
+        .setTitle('🏆 Papan Notifikasi Pencapaian (Achievements)')
+        .setDescription(
+          'Raih berbagai badge dan prestasi unik dengan aktif mengobrol dan bermain mini games!\n' +
+          'Setiap pencapaian baru yang kamu raih akan diumumkan di channel ini.\n\n' +
+          'Koleksi seluruh achievement dan tunjukkan prestasimu!'
+        )
+        .setFooter({ text: 'Notifikasi Otomatis Achievements Server' });
+      await createdChannel.send({ embeds: [achEmbed] }).catch(() => {});
+    }
+    chCfg.achievementsId = createdChannel.id;
+    setTemplateConfig(guild.id, { channels: chCfg });
+    const { setLevelConfig } = require('./levelingHelper');
+    setLevelConfig(guild.id, { achievementChannel: createdChannel.id });
   } else if (def.key === 'streamer') {
     const { ensureStreamerChannel } = require('./streamerHelper');
     createdChannel = await ensureStreamerChannel(guild);
