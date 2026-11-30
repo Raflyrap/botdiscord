@@ -278,17 +278,22 @@ client.once(Events.ClientReady, async (readyClient) => {
           await guild.channels.fetch().catch(() => {});
           const cfg = getTemplateConfig(guild.id);
           const hasTemplateCat = guild.channels.cache.some(
-            (c) => c.type === ChannelType.GuildCategory && (
-              c.name.toLowerCase().includes('get started') ||
-              c.name.toLowerCase().includes('entertainment') ||
-              c.name.toLowerCase().includes('mini games') ||
-              c.name.toLowerCase().includes('community') ||
-              c.name.toLowerCase().includes('music') ||
-              c.name.toLowerCase().includes('sosmed') ||
-              c.name.toLowerCase().includes('converter')
-            )
+            (c) =>
+              c.type === ChannelType.GuildCategory &&
+              c.name.includes('───') && (
+                c.name.toLowerCase().includes('get started') ||
+                c.name.toLowerCase().includes('entertainment') ||
+                c.name.toLowerCase().includes('mini games') ||
+                c.name.toLowerCase().includes('community') ||
+                c.name.toLowerCase().includes('music') ||
+                c.name.toLowerCase().includes('sosmed') ||
+                c.name.toLowerCase().includes('converter')
+              )
           );
-          if ((cfg?.allInOneConfigured || hasTemplateCat) && !(cfg?.disabledFeatures && cfg.disabledFeatures.length > 0)) {
+          if (
+            (cfg?.allInOneConfigured || (hasTemplateCat && !cfg?.modularOnly)) &&
+            !(cfg?.disabledFeatures && cfg.disabledFeatures.length > 0)
+          ) {
             console.log(`[AUTO-UPDATE SETUP] Menyinkronkan update template untuk server: ${guild.name}...`);
             await syncServerTemplate(guild);
             console.log(`[AUTO-UPDATE SETUP] Sukses menyinkronkan template server: ${guild.name}`);

@@ -52,7 +52,7 @@ const CATEGORIES = {
     name: 'Server Setup & Moderasi',
     description: 'Setup template server all-in-one atau per-fitur mandiri, verifikasi member, tiket bantuan, statistik channel, audit log, dan perapian channel.',
     commands: [
-      'menu', 'setup', 'delete', 'fitur', 'setpinterest', 'setremovebg', 'sethd', 'setwelcome', 'setleave', 'welcometest',
+      'menu', 'setup', 'add', 'delete', 'fitur', 'setpinterest', 'setremovebg', 'sethd', 'setwelcome', 'setleave', 'welcometest',
       'setaigenerating', 'setaiprompt', 'setfanart', 'setgames', 'setsambungkata', 'setslot', 'setmusic',
       'setstalk', 'setsosmed', 'setvoicehub', 'setverif',
       'verif', 'autorole', 'ticket', 'setticket', 'stats', 'log', 'antitoxic',
@@ -92,7 +92,7 @@ function createOverviewEmbed(guild, user, client) {
       `• Gunakan dropdown menu di bawah untuk melihat rincian perintah per kategori.\n` +
       `• Ketik **\`/help perintah:<nama>\`** untuk melihat panduan detail suatu perintah.\n` +
       `• Ketik **\`/menu\`** untuk dashboard kontrol interaktif dengan tombol 1-klik.\n` +
-      `• **Setup Mandiri (Per Fitur):** Ingin mengaktifkan fitur tertentu saja tanpa membuat ulang seluruh server? Gunakan perintah modular seperti \`/setpinterest\`, \`/setremovebg\`, \`/sethd\`, \`/setwelcome\`, \`/setleave\`, \`/setstalk\`, \`/setsosmed\`, \`/setvoicehub\`, \`/setgames\`, atau \`/setmusic\`.\n` +
+      `• **Tambah Fitur Satuan (\`/add\`):** Tidak ingin memakai \`/setup\` All-in-One? Ketik **\`/add\`** (contoh: \`/add fitur:hd-foto\`, \`/add fitur:tiktok-convert\`, \`/add fitur:kuis-matematika\`) untuk langsung membuat channel fitur apa pun satu per satu secara otomatis!\n` +
       `• **Setup Lengkap (All-in-One):** Gunakan \`/setup\` untuk membuat seluruh kategori & channel server otomatis.`
     )
     .addFields(

@@ -1662,9 +1662,10 @@ async function handleGenderRoleSelection(interaction, chosenGender) {
   const isVerified = (verifiedRole && member.roles.cache.has(verifiedRole.id)) || (memberRole && member.roles.cache.has(memberRole.id));
 
   const cfg = getTemplateConfig(guild.id);
+  const hasSelectStartHere = Boolean(cfg?.allInOneConfigured || (cfg?.channels?.startHereId && guild.channels.cache.has(cfg.channels.startHereId)));
   const startHereMention = cfg?.channels?.startHereId ? `<#${cfg.channels.startHereId}>` : 'channel verifikasi (#start-here)';
 
-  if (isVerified) {
+  if (isVerified || !hasSelectStartHere) {
     // Jika sudah verifikasi, pastikan role Member aktif (buka seluruh channel server)
     if (memberRole && !member.roles.cache.has(memberRole.id)) {
       if (canManageRoles && botMember.roles.highest.comparePositionTo(memberRole) > 0) {
@@ -1700,9 +1701,10 @@ async function handleVerificationButton(interaction) {
   const hasGenderRole = member.roles.cache.has(maleRole.id) || member.roles.cache.has(femaleRole.id);
 
   const cfg = getTemplateConfig(guild.id);
+  const hasSelectRolesChannel = Boolean(cfg?.allInOneConfigured || (cfg?.channels?.selectRolesId && guild.channels.cache.has(cfg.channels.selectRolesId)));
   const selectRolesMention = cfg?.channels?.selectRolesId ? `<#${cfg.channels.selectRolesId}>` : 'channel #select-roles';
 
-  if (hasGenderRole) {
+  if (hasGenderRole || !hasSelectRolesChannel) {
     // Sudah verifikasi + sudah pilih gender: Buka seluruh channel server!
     await member.roles.add(memberRole).catch(console.error);
     if (!member.roles.cache.has(verifiedRole.id)) {
