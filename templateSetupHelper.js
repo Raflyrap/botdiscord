@@ -71,7 +71,7 @@ async function getOrCreateRole(guild, { name, color, hoist = true, mentionable =
         reason: `Auto-setup role ${name}`,
       };
       if (typeof color === 'number' || typeof color === 'string') {
-        roleData.color = color;
+        roleData.colors = { primaryColor: color };
       }
       role = await guild.roles.create(roleData);
     } catch (err) {

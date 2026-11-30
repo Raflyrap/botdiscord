@@ -37,22 +37,23 @@ function isYouTubeUrl(url) {
  * Bersihkan judul video YouTube dari kata tambahan agar pencarian audio akurat
  */
 function cleanTrackSearchTitle(rawTitle, rawAuthor = '') {
-  let title = String(rawTitle || '')
-    .replace(/\[[^\]]*(official|video|audio|lyrics?|hd|4k|hq|mv|visualizer)[^\]]*\]/gi, '')
-    .replace(/\([^)]*(official|video|audio|lyrics?|hd|4k|hq|mv|visualizer|explicit)[^)]*\)/gi, '')
-    .replace(/\b(official\s+music\s+video|official\s+video|official\s+audio|lyric\s+video|lyrics?)\b/gi, '')
+  const title = String(rawTitle || '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*(official|video|audio|lyrics?|hd|4k|hq|mv|visualizer|explicit|anthem|friendzone)[^)]*\)/gi, '')
+    .replace(/\b(official\s+friendzone\s+anthem|official\s+music\s+video|official\s+video|official\s+audio|lyric\s+video|lyrics?)\b/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
+  let finalTitle = title;
   const authorClean = String(rawAuthor || '')
     .replace(/\s*-\s*Topic$/i, '')
     .replace(/VEVO$/i, '')
     .trim();
 
-  if (authorClean && title && !title.toLowerCase().includes(authorClean.toLowerCase())) {
-    title = `${authorClean} - ${title}`;
+  if (authorClean && finalTitle && !finalTitle.toLowerCase().includes(authorClean.toLowerCase())) {
+    finalTitle = `${authorClean} - ${finalTitle}`;
   }
-  return title || String(rawTitle || '').trim();
+  return finalTitle || String(rawTitle || '').trim();
 }
 
 /**
@@ -79,14 +80,21 @@ async function fetchYouTubeOembedMeta(url) {
 }
 
 /**
- * Pilih track terbaik yang dijamin bersuara penuh (hindari preview 30 detik / SoundCloud Go+ stub)
+ * Pilih track terbaik yang dijamin bersuara penuh (hindari preview 30 detik, Go+ stub, & track yang baru gagal)
  */
-function pickBestPlayableTrack(tracks, source) {
+function pickBestPlayableTrack(tracks, source, excludeIds = new Set()) {
   if (!Array.isArray(tracks) || tracks.length === 0) return null;
 
+  const candidates = tracks.filter(
+    (t) =>
+      t &&
+      !excludeIds.has(t.info?.identifier) &&
+      !excludeIds.has(t.info?.uri)
+  );
+  if (candidates.length === 0) return null;
+
   if (source === 'scsearch') {
-    // Hindari track preview atau track berlisensi SoundCloud Go+ (biasanya memiliki pluginInfo.albumName & geo-locked)
-    const fullCommunityTrack = tracks.find(
+    const fullCommunityTrack = candidates.find(
       (t) =>
         !t.pluginInfo?.isPreview &&
         !t.pluginInfo?.albumName &&
@@ -94,40 +102,59 @@ function pickBestPlayableTrack(tracks, source) {
     );
     if (fullCommunityTrack) return fullCommunityTrack;
 
-    const nonPreviewTrack = tracks.find(
+    const nonPreviewTrack = candidates.find(
       (t) => !t.pluginInfo?.isPreview && (t.info?.duration || 0) >= 45000
     );
     if (nonPreviewTrack) return nonPreviewTrack;
   }
 
-  const validDurationTrack = tracks.find(
+  const validDurationTrack = candidates.find(
     (t) => !t.pluginInfo?.isPreview && (t.info?.duration || 0) >= 35000
   );
-  return validDurationTrack || tracks[0];
+  return validDurationTrack || candidates[0];
 }
 
 /**
- * Konversi 1 track YouTube mentah di antrean menjadi track siap putar (Deezer / SoundCloud non-Go+)
+ * Cek apakah node Lavalink benar-benar siap (connected DAN node.info sudah terisi sehingga tidak error 'No Lavalink Node was provided')
  */
-async function resolveRawYouTubeTrack(player, ytTrack) {
-  if (!ytTrack || ytTrack.info?.sourceName !== 'youtube') return ytTrack;
-  const cleanQ = cleanTrackSearchTitle(ytTrack.info?.title, ytTrack.info?.author);
-  const srcOrder = player.node?.id === 'millo-v4' ? ['scsearch', 'spsearch', 'dzsearch'] : ['dzsearch', 'scsearch', 'spsearch'];
+function isNodeReady(node, requiredSource = null) {
+  if (!node || !node.connected || !node.info) return false;
+  if (requiredSource && Array.isArray(node.info.sourceManagers)) {
+    const srcMap = {
+      dzsearch: 'deezer',
+      scsearch: 'soundcloud',
+      spsearch: 'spotify',
+      ytsearch: 'youtube',
+    };
+    const needed = srcMap[requiredSource];
+    if (needed && !node.info.sourceManagers.includes(needed)) return false;
+  }
+  return true;
+}
 
-  const nodesToTry = [];
-  if (player.node?.connected) nodesToTry.push(player.node);
+/**
+ * Konversi 1 track YouTube mentah di antrean menjadi track siap putar (Utamakan Deezer Studio -> SoundCloud Full)
+ */
+async function resolveRawYouTubeTrack(player, ytTrack, excludeIds = new Set()) {
+  if (!ytTrack) return ytTrack;
+  const cleanQ = cleanTrackSearchTitle(ytTrack.info?.title, ytTrack.info?.author);
+  const srcOrder = ['dzsearch', 'scsearch', 'spsearch'];
+
+  const allNodes = [];
+  if (isNodeReady(player.node)) allNodes.push(player.node);
   if (player.LavalinkManager?.nodeManager?.nodes) {
     for (const [, n] of player.LavalinkManager.nodeManager.nodes) {
-      if (n.connected && n.id !== player.node?.id) nodesToTry.push(n);
+      if (isNodeReady(n) && n.id !== player.node?.id) allNodes.push(n);
     }
   }
 
   for (const src of srcOrder) {
-    for (const node of nodesToTry) {
+    for (const node of allNodes) {
+      if (!isNodeReady(node, src)) continue;
       try {
         const res = await node.search({ query: cleanQ, source: src }, ytTrack.requester);
         if (res?.tracks?.length) {
-          const picked = pickBestPlayableTrack(res.tracks, src);
+          const picked = pickBestPlayableTrack(res.tracks, src, excludeIds);
           if (picked) return picked;
         }
       } catch (_) {}
@@ -608,12 +635,12 @@ async function handleMusicControlButton(interaction) {
 async function searchTrackWithFallback(player, query, requester) {
   const isUrl = /^https?:\/\//i.test(query);
 
-  // Helper untuk mencoba search di node player atau fallback ke node lain TANPA memutus sesi voice player (jangan panggil changeNode di tengah search!)
+  // Helper untuk mencoba search hanya pada node yang benar-benar READY (connected + node.info tersedia + mendukung source)
   async function executeSearch(searchOptions) {
-    const primaryNode =
-      player.node?.connected
-        ? player.node
-        : [...(player.LavalinkManager?.nodeManager?.nodes?.values() || [])].find((n) => n.connected);
+    const reqSource = searchOptions?.source || null;
+    const primaryNode = isNodeReady(player.node, reqSource)
+      ? player.node
+      : [...(player.LavalinkManager?.nodeManager?.nodes?.values() || [])].find((n) => isNodeReady(n, reqSource));
 
     if (primaryNode) {
       try {
@@ -629,7 +656,7 @@ async function searchTrackWithFallback(player, query, requester) {
     const manager = player.LavalinkManager;
     if (manager?.nodeManager?.nodes) {
       for (const [, node] of manager.nodeManager.nodes) {
-        if (node.connected && node.id !== primaryNode?.id) {
+        if (isNodeReady(node, reqSource) && node.id !== primaryNode?.id) {
           try {
             const res = await node.search(searchOptions, requester);
             if (res && res.tracks && res.tracks.length > 0 && res.loadType !== 'empty' && res.loadType !== 'error') {
@@ -644,17 +671,9 @@ async function searchTrackWithFallback(player, query, requester) {
     return null;
   }
 
-  // Helper resolusi 1 judul lagu ke stream audio jernih sesuai kapabilitas node aktif
-  // PENTING: Utamakan source yang tersedia langsung di node player sendiri (misal millo-v4: scsearch/spsearch)
-  // agar tidak menembak node serenetia-v4 terus-menerus yang memicu disconnect!
+  // Helper resolusi 1 judul lagu ke stream audio studio jernih (Utamakan Deezer dulu -> Spotify -> SoundCloud Full)
   async function resolvePlayableByTitle(searchQuery) {
-    const activeNodeId = player.node?.id || '';
-    const sourceOrder =
-      activeNodeId === 'millo-v4'
-        ? ['scsearch', 'spsearch', 'dzsearch']
-        : ['dzsearch', 'scsearch', 'spsearch'];
-
-    for (const src of sourceOrder) {
+    for (const src of ['dzsearch', 'spsearch', 'scsearch']) {
       const res = await executeSearch({ query: searchQuery, source: src });
       if (res?.tracks?.length) {
         const picked = pickBestPlayableTrack(res.tracks, src);
@@ -727,27 +746,27 @@ async function searchTrackWithFallback(player, query, requester) {
  */
 function initLavalink(client) {
   // Node publik Lavalink v4 stabil dengan multi-node auto-failover:
-  // 1. millo-v4 (utama, koneksi WebSocket paling stabil & cepat 490ms)
-  // 2. jirayu-v4 (cadangan 1, mendukung Deezer, SoundCloud, Spotify penuh)
-  // 3. serenetia-v4 (cadangan 2)
+  // 1. jirayu-v4 (mendukung penuh Deezer, Spotify, SoundCloud, cepat & bebas rate-limit)
+  // 2. millo-v4 (stabil untuk Spotify & SoundCloud)
+  // 3. serenetia-v4 (cadangan penuh Deezer & Spotify)
   const defaultNodes = [
-    {
-      id: 'millo-v4',
-      host: 'lava-v4.millohost.my.id',
-      port: 443,
-      authorization: 'https://discord.gg/mjS5J2K3ep',
-      secure: true,
-      requestTimeout: 12000,
-      retryDelay: 8000,
-      retryAmount: 50,
-    },
     {
       id: 'jirayu-v4',
       host: 'lavalink.jirayu.net',
       port: 13592,
       authorization: 'youshallnotpass',
       secure: false,
-      requestTimeout: 12000,
+      requestTimeout: 20000,
+      retryDelay: 8000,
+      retryAmount: 50,
+    },
+    {
+      id: 'millo-v4',
+      host: 'lava-v4.millohost.my.id',
+      port: 443,
+      authorization: 'https://discord.gg/mjS5J2K3ep',
+      secure: true,
+      requestTimeout: 20000,
       retryDelay: 8000,
       retryAmount: 50,
     },
@@ -757,7 +776,7 @@ function initLavalink(client) {
       port: 443,
       authorization: 'https://dsc.gg/ajidevserver',
       secure: true,
-      requestTimeout: 12000,
+      requestTimeout: 20000,
       retryDelay: 10000,
       retryAmount: 50,
     },
@@ -814,6 +833,13 @@ function initLavalink(client) {
     .on('connect', async (node) => {
       failureCounts.set(node.id, 0);
       console.log(`[LAVALINK v4] Node '${node.id}' (${node.options.host}:${node.options.port}) BERHASIL TERHUBUNG!`);
+      // Pastikan node.info terisi jika ON-OPEN-FETCH sempat timeout agar tidak muncul error 'No Lavalink Node was provided'
+      if (!node.info) {
+        try {
+          const fetchedInfo = await node.fetchInfo();
+          if (fetchedInfo) node.info = fetchedInfo;
+        } catch (_) {}
+      }
       // Aktifkan Lavalink v4 Session Resuming (60 detik) agar jika koneksi WebSocket kedip, musik TIDAK mati!
       try {
         await node.updateSession(true, 60);
@@ -868,6 +894,8 @@ function initLavalink(client) {
   manager
     .on('trackStart', async (player, track) => {
       player.deleteData('fallback_attempted');
+      player.deleteData('fallback_count');
+      player.deleteData('failed_track_ids');
       player.deleteData('fallback_in_progress');
       if (!player.textChannelId) return;
       const channel = client.channels.cache.get(player.textChannelId);
@@ -988,29 +1016,32 @@ function initLavalink(client) {
         errMsg.includes('400') ||
         errMsg.includes('403');
 
-      if (isStreamUnavailable && track?.info?.title && !player.getData('fallback_attempted')) {
-        player.setData('fallback_attempted', true);
+      const fbCount = player.getData('fallback_count') || 0;
+
+      if (isStreamUnavailable && track?.info?.title && fbCount < 2) {
+        player.setData('fallback_count', fbCount + 1);
         player.setData('fallback_in_progress', true);
+
+        const failedIds = player.getData('failed_track_ids') || new Set();
+        if (track.info?.identifier) failedIds.add(track.info.identifier);
+        if (track.info?.uri) failedIds.add(track.info.uri);
+        player.setData('failed_track_ids', failedIds);
 
         try {
           // Tunggu event TrackEnd(loadFailed) dari Lavalink selesai dulu agar tidak tabrakan (race condition)
           await new Promise((r) => setTimeout(r, 350));
 
-          const searchTitle = cleanTrackSearchTitle(track.info.title, track.info.author);
-
-          // Coba Deezer dulu, lalu SoundCloud non-Go+
-          let fallbackTrack = null;
-          for (const src of ['dzsearch', 'scsearch']) {
-            try {
-              const fbRes = await player.search({ query: searchTitle, source: src }, track.requester);
-              if (fbRes?.tracks?.length > 0) {
-                fallbackTrack = pickBestPlayableTrack(fbRes.tracks, src);
-                if (fallbackTrack) break;
-              }
-            } catch (_) {}
-          }
-
-          if (fallbackTrack) {
+          const fallbackTrack = await resolveRawYouTubeTrack(player, track, failedIds);
+          if (
+            fallbackTrack &&
+            fallbackTrack.info?.identifier !== track.info?.identifier &&
+            fallbackTrack.info?.uri !== track.info?.uri
+          ) {
+            // Jika track pengganti berasal dari source (misal deezer) yang butuh node pendukung deezer, pindahkan node dulu
+            if (fallbackTrack.info?.sourceName === 'deezer' && !isNodeReady(player.node, 'dzsearch')) {
+              const dzNode = [...manager.nodeManager.nodes.values()].find((n) => isNodeReady(n, 'dzsearch'));
+              if (dzNode) await player.changeNode(dzNode).catch(() => {});
+            }
             await player.play({ clientTrack: fallbackTrack });
             player.deleteData('fallback_in_progress');
             return;
@@ -1020,8 +1051,15 @@ function initLavalink(client) {
         } finally {
           player.deleteData('fallback_in_progress');
         }
-      } else {
-        player.deleteData('fallback_attempted');
+      }
+
+      player.deleteData('fallback_count');
+      player.deleteData('failed_track_ids');
+
+      // Jika masih ada lagu berikutnya di antrean playlist, otomatis lompat ke lagu berikutnya agar musik tidak berhenti!
+      if (player.queue.tracks.length > 0) {
+        skipTrackSafely(player).catch(() => {});
+        return;
       }
 
       if (channel && typeof channel.send === 'function') {

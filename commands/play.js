@@ -127,9 +127,14 @@ module.exports = {
       }
 
       if (!player) {
+        const isReady = (id) => {
+          const n = lavalink.nodeManager.nodes.get(id);
+          return Boolean(n && n.connected && n.info);
+        };
         const preferredNode =
-          (lavalink.nodeManager.nodes.get('millo-v4')?.connected && 'millo-v4') ||
-          (lavalink.nodeManager.nodes.get('jirayu-v4')?.connected && 'jirayu-v4') ||
+          (isReady('jirayu-v4') && 'jirayu-v4') ||
+          (isReady('serenetia-v4') && 'serenetia-v4') ||
+          (isReady('millo-v4') && 'millo-v4') ||
           undefined;
 
         player = lavalink.createPlayer({
