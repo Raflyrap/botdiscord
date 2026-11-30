@@ -1,5 +1,11 @@
 const { LavalinkManager } = require('lavalink-client');
-const { EmbedBuilder } = require('discord.js');
+const {
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+} = require('discord.js');
 const { isPatroliActive } = require('./patroliHelper');
 
 /**
@@ -98,6 +104,498 @@ function pickBestPlayableTrack(tracks, source) {
     (t) => !t.pluginInfo?.isPreview && (t.info?.duration || 0) >= 35000
   );
   return validDurationTrack || tracks[0];
+}
+
+/**
+ * Konversi 1 track YouTube mentah di antrean menjadi track siap putar (Deezer / SoundCloud non-Go+)
+ */
+async function resolveRawYouTubeTrack(player, ytTrack) {
+  if (!ytTrack || ytTrack.info?.sourceName !== 'youtube') return ytTrack;
+  const cleanQ = cleanTrackSearchTitle(ytTrack.info?.title, ytTrack.info?.author);
+  const srcOrder = player.node?.id === 'millo-v4' ? ['scsearch', 'spsearch', 'dzsearch'] : ['dzsearch', 'scsearch', 'spsearch'];
+
+  const nodesToTry = [];
+  if (player.node?.connected) nodesToTry.push(player.node);
+  if (player.LavalinkManager?.nodeManager?.nodes) {
+    for (const [, n] of player.LavalinkManager.nodeManager.nodes) {
+      if (n.connected && n.id !== player.node?.id) nodesToTry.push(n);
+    }
+  }
+
+  for (const src of srcOrder) {
+    for (const node of nodesToTry) {
+      try {
+        const res = await node.search({ query: cleanQ, source: src }, ytTrack.requester);
+        if (res?.tracks?.length) {
+          const picked = pickBestPlayableTrack(res.tracks, src);
+          if (picked) return picked;
+        }
+      } catch (_) {}
+    }
+  }
+  return ytTrack;
+}
+
+/**
+ * Skip lagu dengan aman: jika lagu berikutnya berasal dari playlist YouTube mentah, konversi dulu sebelum diputar!
+ */
+async function skipTrackSafely(player) {
+  const nextRaw = player.queue.tracks[0];
+  if (!nextRaw) {
+    if (player.repeatMode === 'queue' && player.queue.previous?.length > 0) {
+      await player.skip();
+      return null;
+    }
+    await player.stopPlaying(true, false).catch(async () => {
+      await player.skip().catch(() => {});
+    });
+    return null;
+  }
+
+  if (nextRaw.info?.sourceName === 'youtube') {
+    const resolved = await resolveRawYouTubeTrack(player, nextRaw);
+    player.queue.tracks.shift();
+    await player.play({ clientTrack: resolved });
+    return resolved;
+  }
+
+  await player.skip();
+  return nextRaw;
+}
+
+/**
+ * Bangun Embed NOW PLAYING standar
+ */
+function buildNowPlayingEmbed(player, track) {
+  const requesterStr = track.requester?.id
+    ? `<@${track.requester.id}>`
+    : (track.requester?.tag || track.requester?.username || 'User');
+
+  const titleClean = track.info.title.length > 250
+    ? track.info.title.substring(0, 247) + '...'
+    : track.info.title;
+
+  const repeatLabel =
+    player.repeatMode === 'track'
+      ? 'Lagu'
+      : player.repeatMode === 'queue'
+        ? 'Antrean'
+        : 'Off';
+
+  const embed = new EmbedBuilder()
+    .setColor(player.paused ? 0xFEE75C : 0x1DB954)
+    .setAuthor({ name: player.paused ? 'PAUSED' : 'NOW PLAYING' })
+    .setTitle(titleClean)
+    .setURL(track.info.uri || null)
+    .setDescription(`> Voice Channel: <#${player.voiceChannelId}>`)
+    .addFields(
+      { name: 'Artis', value: `\`${track.info.author || 'Tidak Diketahui'}\``, inline: true },
+      { name: 'Durasi', value: `\`${formatDuration(track.info.duration)}\``, inline: true },
+      { name: 'Pemohon', value: requesterStr, inline: true },
+      { name: 'Volume', value: `\`${player.volume}%\``, inline: true },
+      { name: 'Sumber', value: `\`${(track.info.sourceName || 'Audio').toUpperCase()}\``, inline: true },
+      { name: 'Antrean / Loop', value: `\`${player.queue.tracks.length} lagu • ${repeatLabel}\``, inline: true }
+    )
+    .setFooter({ text: 'FlyBot HD Music • Gunakan tombol di bawah untuk kontrol musik' })
+    .setTimestamp();
+
+  if (track.info.artworkUrl) {
+    embed.setThumbnail(track.info.artworkUrl);
+  }
+  return embed;
+}
+
+/**
+ * Bangun 2 Baris Tombol Kontrol Musik Lengkap (10 Tombol Interaktif)
+ */
+function buildMusicControlRows(player, disabled = false) {
+  const isPaused = Boolean(player?.paused);
+  const repeatMode = player?.repeatMode || 'off';
+  const loopLabel =
+    repeatMode === 'track'
+      ? '🔂 Loop: Lagu'
+      : repeatMode === 'queue'
+        ? '🔁 Loop: Antrean'
+        : '🔁 Loop: Off';
+  const loopStyle = repeatMode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success;
+
+  const row1 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('btn_music_prev')
+      .setLabel('⏮️ Prev')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_pause_toggle')
+      .setLabel(isPaused ? '▶️ Resume' : '⏸️ Pause')
+      .setStyle(isPaused ? ButtonStyle.Success : ButtonStyle.Primary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_skip')
+      .setLabel('⏭️ Skip')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_shuffle')
+      .setLabel('🔀 Acak')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_queue')
+      .setLabel(`📜 Queue (${player?.queue?.tracks?.length || 0})`)
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled)
+  );
+
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('btn_music_loop')
+      .setLabel(loopLabel)
+      .setStyle(loopStyle)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_voldown')
+      .setLabel('🔉 Vol -')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_volup')
+      .setLabel('🔊 Vol +')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_replay')
+      .setLabel('🔄 Ulang')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('btn_music_stop')
+      .setLabel('⏹️ Stop')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(disabled)
+  );
+
+  return [row1, row2];
+}
+
+/**
+ * Bangun tampilan halaman daftar antrean (Queue Pagination)
+ */
+function buildQueuePagePayload(player, page = 0) {
+  const currentSong = player.queue.current;
+  const tracks = player.queue.tracks || [];
+  const perPage = 10;
+  const totalPages = Math.max(1, Math.ceil(tracks.length / perPage));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = tracks.slice(safePage * perPage, (safePage + 1) * perPage);
+
+  const totalTracks = (currentSong ? 1 : 0) + tracks.length;
+  const totalDurationMs =
+    (currentSong?.info?.duration || 0) +
+    tracks.reduce((acc, t) => acc + (t.info?.duration || 0), 0);
+
+  const repeatLabel =
+    player.repeatMode === 'track' ? 'Lagu' : player.repeatMode === 'queue' ? 'Antrean' : 'Off';
+
+  const listStr =
+    slice.length > 0
+      ? slice
+          .map((song, idx) => {
+            const num = safePage * perPage + idx + 1;
+            const tTitle = song.info.title.length > 55 ? song.info.title.slice(0, 52) + '...' : song.info.title;
+            return `\`${num}.\` **${tTitle}** • \`${formatDuration(song.info.duration)}\``;
+          })
+          .join('\n')
+      : '*(Tidak ada lagu berikutnya di antrean)*';
+
+  const embed = new EmbedBuilder()
+    .setColor(0x5865F2)
+    .setAuthor({ name: 'SERVER MUSIC QUEUE' })
+    .setTitle(`📜 Daftar Antrean Musik (Halaman ${safePage + 1}/${totalPages})`)
+    .setDescription(
+      (currentSong
+        ? `**Sedang Diputar:**\n[**${currentSong.info.title}**](${currentSong.info.uri || 'https://discord.com'})\n` +
+          `Artis: \`${currentSong.info.author || 'Tidak Diketahui'}\` • Durasi: \`${formatDuration(currentSong.info.duration)}\`\n\n`
+        : '') +
+      `**Antrean Selanjutnya (${tracks.length} lagu):**\n${listStr}`
+    )
+    .setFooter({
+      text: `Total: ${totalTracks} lagu (${formatDuration(totalDurationMs)}) • Loop: ${repeatLabel} • Volume: ${player.volume}%`,
+    })
+    .setTimestamp();
+
+  if (currentSong?.info?.artworkUrl) {
+    embed.setThumbnail(currentSong.info.artworkUrl);
+  }
+
+  const navRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`btn_music_qpage_${safePage - 1}`)
+      .setLabel('⬅️ Sebelumnya')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(safePage <= 0),
+    new ButtonBuilder()
+      .setCustomId(`btn_music_qpage_${safePage + 1}`)
+      .setLabel('Berikutnya ➡️')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(safePage >= totalPages - 1),
+    new ButtonBuilder()
+      .setCustomId('btn_music_shuffle')
+      .setLabel('🔀 Acak Antrean')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(tracks.length <= 1),
+    new ButtonBuilder()
+      .setCustomId('btn_music_skip')
+      .setLabel('⏭️ Skip Lagu')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!currentSong)
+  );
+
+  return { embeds: [embed], components: [navRow] };
+}
+
+/**
+ * Handler terpusat seluruh tombol `btn_music_*`
+ */
+async function handleMusicControlButton(interaction) {
+  const customId = interaction.customId;
+  const lavalink = interaction.client.lavalink;
+  const player = lavalink?.getPlayer(interaction.guildId);
+
+  // Tombol Queue & Navigasi Halaman Queue boleh dilihat siapa saja di channel
+  if (customId === 'btn_music_queue' || customId.startsWith('btn_music_qpage_')) {
+    if (!player || (!player.queue.current && player.queue.tracks.length === 0)) {
+      return interaction.reply({
+        content: 'Tidak ada antrean musik yang sedang aktif saat ini.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+    const targetPage = customId.startsWith('btn_music_qpage_')
+      ? parseInt(customId.replace('btn_music_qpage_', ''), 10) || 0
+      : 0;
+    const payload = buildQueuePagePayload(player, targetPage);
+
+    if (customId.startsWith('btn_music_qpage_')) {
+      return interaction.update(payload).catch(() => {});
+    }
+    return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
+
+  // Untuk tombol aksi kontrol audio, pastikan user berada di Voice Channel
+  const member = interaction.member?.voice
+    ? interaction.member
+    : await interaction.guild?.members.fetch(interaction.user.id).catch(() => null);
+  const userVoiceId = member?.voice?.channelId;
+
+  if (!userVoiceId) {
+    return interaction.reply({
+      content: 'Kamu harus masuk ke Voice Channel terlebih dahulu untuk menggunakan tombol kontrol musik!',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (!player || (!player.queue.current && customId !== 'btn_music_stop')) {
+    return interaction.reply({
+      content: 'Tidak ada musik yang sedang diputar saat ini.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  if (player.voiceChannelId && userVoiceId !== player.voiceChannelId) {
+    return interaction.reply({
+      content: `Kamu harus berada di voice channel yang sama dengan bot (<#${player.voiceChannelId}>)!`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  // Helper sinkronkan tampilan kartu NOW PLAYING terbaru jika tombol ditekan dari kartu tersebut
+  async function refreshPanelMessage(msgToEdit = null) {
+    try {
+      const npMsg = msgToEdit || player.getData('nowPlayingMessage');
+      if (npMsg && player.queue.current) {
+        await npMsg.edit({
+          embeds: [buildNowPlayingEmbed(player, player.queue.current)],
+          components: buildMusicControlRows(player),
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  try {
+    // 1. PAUSE / RESUME TOGGLE
+    if (customId === 'btn_music_pause_toggle') {
+      if (player.paused) {
+        await player.resume();
+      } else {
+        await player.pause();
+      }
+      const isNowPlayingCard = interaction.message?.embeds?.[0]?.author?.name?.includes('PLAYING') ||
+        interaction.message?.embeds?.[0]?.author?.name?.includes('PAUSED');
+      if (isNowPlayingCard && player.queue.current) {
+        return await interaction.update({
+          embeds: [buildNowPlayingEmbed(player, player.queue.current)],
+          components: buildMusicControlRows(player),
+        });
+      }
+      await refreshPanelMessage();
+      return await interaction.reply({
+        content: player.paused ? '⏸️ Musik dijeda.' : '▶️ Musik dilanjutkan kembali!',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    // 2. SKIP LAGU
+    if (customId === 'btn_music_skip') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const oldTitle = player.queue.current?.info?.title || 'Lagu';
+      const nextPlayed = await skipTrackSafely(player);
+      return await interaction.editReply({
+        content: nextPlayed
+          ? `⏭️ Melewati **${oldTitle}** → Memutar **${nextPlayed.info?.title || 'Lagu berikutnya'}**!`
+          : `⏭️ Melewati **${oldTitle}**. Antrean lagu telah habis.`,
+      });
+    }
+
+    // 3. PREV (LAGU SEBELUMNYA)
+    if (customId === 'btn_music_prev') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const prevTrack = await player.queue.shiftPrevious().catch(() => null);
+      if (!prevTrack) {
+        await player.seek(0).catch(() => {});
+        return await interaction.editReply({
+          content: '⏮️ Belum ada riwayat lagu sebelumnya — memutar ulang lagu saat ini dari awal (`00:00`)!',
+        });
+      }
+      if (player.queue.current) {
+        player.queue.tracks.unshift(player.queue.current);
+      }
+      const resolvedPrev = prevTrack.info?.sourceName === 'youtube'
+        ? await resolveRawYouTubeTrack(player, prevTrack)
+        : prevTrack;
+      await player.play({ clientTrack: resolvedPrev });
+      return await interaction.editReply({
+        content: `⏮️ Kembali memutar lagu sebelumnya: **${resolvedPrev.info?.title || 'Lagu'}**!`,
+      });
+    }
+
+    // 4. ACAK ANTREAN (SHUFFLE)
+    if (customId === 'btn_music_shuffle') {
+      if (player.queue.tracks.length <= 1) {
+        return await interaction.reply({
+          content: 'Minimal harus ada **2 lagu** di antrean berikutnya untuk diacak!',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await player.queue.shuffle();
+
+      // Pre-resolve lagu urutan ke-1 hasil acakan jika masih berupa track YouTube mentah
+      if (player.queue.tracks[0]?.info?.sourceName === 'youtube') {
+        resolveRawYouTubeTrack(player, player.queue.tracks[0])
+          .then((conv) => {
+            if (conv && player.queue.tracks[0]) player.queue.tracks[0] = conv;
+          })
+          .catch(() => {});
+      }
+
+      await refreshPanelMessage();
+      const preview = player.queue.tracks
+        .slice(0, 5)
+        .map((t, idx) => `\`${idx + 1}.\` ${t.info.title.slice(0, 50)}`)
+        .join('\n');
+
+      return await interaction.editReply({
+        content: `🔀 Berhasil mengacak **${player.queue.tracks.length} lagu** di antrean!\n\n**5 Lagu Berikutnya:**\n${preview}`,
+      });
+    }
+
+    // 5. LOOP MODE (OFF -> TRACK -> QUEUE -> OFF)
+    if (customId === 'btn_music_loop') {
+      const nextMode =
+        player.repeatMode === 'off'
+          ? 'track'
+          : player.repeatMode === 'track'
+            ? 'queue'
+            : 'off';
+      await player.setRepeatMode(nextMode);
+
+      const isNowPlayingCard = interaction.message?.embeds?.[0]?.author?.name?.includes('PLAYING') ||
+        interaction.message?.embeds?.[0]?.author?.name?.includes('PAUSED');
+      if (isNowPlayingCard && player.queue.current) {
+        return await interaction.update({
+          embeds: [buildNowPlayingEmbed(player, player.queue.current)],
+          components: buildMusicControlRows(player),
+        });
+      }
+      await refreshPanelMessage();
+      const modeText =
+        nextMode === 'track'
+          ? '🔂 Mode Loop: **Ulang 1 Lagu**'
+          : nextMode === 'queue'
+            ? '🔁 Mode Loop: **Ulang Seluruh Antrean**'
+            : '🔁 Mode Loop: **Nonaktif (Off)**';
+      return await interaction.reply({ content: modeText, flags: MessageFlags.Ephemeral });
+    }
+
+    // 6. VOLUME DOWN / UP
+    if (customId === 'btn_music_voldown' || customId === 'btn_music_volup') {
+      const delta = customId === 'btn_music_volup' ? 20 : -20;
+      const newVol = Math.max(10, Math.min(150, (player.volume || 100) + delta));
+      await player.setVolume(newVol);
+
+      const isNowPlayingCard = interaction.message?.embeds?.[0]?.author?.name?.includes('PLAYING') ||
+        interaction.message?.embeds?.[0]?.author?.name?.includes('PAUSED');
+      if (isNowPlayingCard && player.queue.current) {
+        return await interaction.update({
+          embeds: [buildNowPlayingEmbed(player, player.queue.current)],
+          components: buildMusicControlRows(player),
+        });
+      }
+      await refreshPanelMessage();
+      return await interaction.reply({
+        content: `🔊 Volume diatur ke **${newVol}%**`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    // 7. REPLAY (ULANG DARI 00:00)
+    if (customId === 'btn_music_replay') {
+      await player.seek(0);
+      return await interaction.reply({
+        content: `🔄 Memutar ulang **${player.queue.current?.info?.title || 'lagu'}** dari awal (\`00:00\`)!`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    // 8. STOP MUSIK
+    if (customId === 'btn_music_stop') {
+      const oldNpMsg = player?.getData('nowPlayingMessage');
+      if (oldNpMsg) {
+        oldNpMsg.edit({ components: buildMusicControlRows(player, true) }).catch(() => {});
+      }
+      if (player) {
+        await player.destroy('ButtonStop').catch(() => {});
+      }
+      // Jika Patroli 24/7 aktif di server ini, lanjutkan kembali radio Patroli setelah musik di-stop
+      if (isPatroliActive(interaction.guildId)) {
+        const { getPatroliConfig, joinPatroliChannel } = require('./patroliHelper');
+        const cfg = getPatroliConfig(interaction.guildId);
+        const vCh = cfg?.voiceChannelId ? interaction.guild?.channels?.cache?.get(cfg.voiceChannelId) : null;
+        if (vCh) setTimeout(() => joinPatroliChannel(vCh), 1000);
+      }
+      return await interaction.reply({
+        content: `⏹️ Pemutaran musik dihentikan oleh <@${interaction.user.id}> dan seluruh antrean dibersihkan.`,
+      });
+    }
+  } catch (err) {
+    console.error(`[MUSIC BUTTON ERROR - ${customId}]:`, err);
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: `Gagal menjalankan kontrol musik: ${err.message}`,
+        flags: MessageFlags.Ephemeral,
+      }).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -375,35 +873,23 @@ function initLavalink(client) {
       const channel = client.channels.cache.get(player.textChannelId);
       if (!channel || typeof channel.send !== 'function') return;
 
-      const requesterStr = track.requester?.id
-        ? `<@${track.requester.id}>`
-        : (track.requester?.tag || track.requester?.username || 'User');
-
-      const titleClean = track.info.title.length > 250
-        ? track.info.title.substring(0, 247) + '...'
-        : track.info.title;
-
-      const embed = new EmbedBuilder()
-        .setColor(0x1DB954)
-        .setAuthor({ name: 'NOW PLAYING' })
-        .setTitle(titleClean)
-        .setURL(track.info.uri || null)
-        .setDescription(`> Voice Channel: <#${player.voiceChannelId}>`)
-        .addFields(
-          { name: 'Artis', value: `\`${track.info.author || 'Tidak Diketahui'}\``, inline: true },
-          { name: 'Durasi', value: `\`${formatDuration(track.info.duration)}\``, inline: true },
-          { name: 'Pemohon', value: requesterStr, inline: true },
-          { name: 'Volume', value: `\`${player.volume}%\``, inline: true },
-          { name: 'Sumber', value: `\`${(track.info.sourceName || 'Audio').toUpperCase()}\``, inline: true }
-        )
-        .setFooter({ text: 'FlyBot HD Music' })
-        .setTimestamp();
-
-      if (track.info.artworkUrl) {
-        embed.setThumbnail(track.info.artworkUrl);
+      // Nonaktifkan tombol di pesan NOW PLAYING sebelumnya agar tidak menumpuk
+      const prevMsg = player.getData('nowPlayingMessage');
+      if (prevMsg) {
+        prevMsg.edit({ components: [] }).catch(() => {});
+        player.deleteData('nowPlayingMessage');
       }
 
-      channel.send({ embeds: [embed] }).catch(console.error);
+      const embed = buildNowPlayingEmbed(player, track);
+      const controlRows = buildMusicControlRows(player);
+
+      const sentMsg = await channel.send({ embeds: [embed], components: controlRows }).catch((err) => {
+        console.error(err);
+        return null;
+      });
+      if (sentMsg) {
+        player.setData('nowPlayingMessage', sentMsg);
+      }
 
       // Pre-resolve HANYA 1 lagu antrean berikutnya (jika lagu berikutnya berasal dari playlist YouTube mentah)
       // Hanya 1 request santai per lagu (~3 menit sekali), sehingga 100% bebas rate-limit dan transisi antar lagu mulus tanpa jeda!
@@ -413,17 +899,9 @@ function initLavalink(client) {
           try {
             const curP = manager.getPlayer(player.guildId);
             if (!curP || curP.queue.tracks[0]?.info?.identifier !== nextTrack.info.identifier) return;
-            const cleanNext = cleanTrackSearchTitle(nextTrack.info.title, nextTrack.info.author);
-            const srcOrder = curP.node?.id === 'millo-v4' ? ['scsearch', 'spsearch'] : ['dzsearch', 'scsearch'];
-            for (const src of srcOrder) {
-              const r = await curP.node.search({ query: cleanNext, source: src }, nextTrack.requester).catch(() => null);
-              if (r?.tracks?.length) {
-                const picked = pickBestPlayableTrack(r.tracks, src);
-                if (picked && curP.queue.tracks[0]?.info?.identifier === nextTrack.info.identifier) {
-                  curP.queue.tracks[0] = picked;
-                  break;
-                }
-              }
+            const picked = await resolveRawYouTubeTrack(curP, nextTrack);
+            if (picked && curP.queue.tracks[0]?.info?.identifier === nextTrack.info.identifier) {
+              curP.queue.tracks[0] = picked;
             }
           } catch (_) {}
         }, 4000);
@@ -433,6 +911,13 @@ function initLavalink(client) {
     .on('queueEnd', async (player) => {
       // Abaikan queueEnd semu saat proses auto-fallback sedang berjalan
       if (player.getData('fallback_in_progress')) return;
+
+      // Matikan tombol di kartu NOW PLAYING terakhir saat antrean selesai
+      const prevMsg = player.getData('nowPlayingMessage');
+      if (prevMsg) {
+        prevMsg.edit({ components: [] }).catch(() => {});
+        player.deleteData('nowPlayingMessage');
+      }
 
       const channel = client.channels.cache.get(player.textChannelId);
       if (channel && typeof channel.send === 'function') {
@@ -568,4 +1053,8 @@ module.exports = {
   initLavalink,
   formatDuration,
   searchTrackWithFallback,
+  buildMusicControlRows,
+  buildNowPlayingEmbed,
+  handleMusicControlButton,
+  skipTrackSafely,
 };

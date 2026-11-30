@@ -1,4 +1,5 @@
 const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
+const { skipTrackSafely } = require('../lavalinkHelper');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -28,8 +29,7 @@ module.exports = {
 
     try {
       const skippedTrack = player.queue.current;
-      const nextSong = player.queue.tracks[0];
-      await player.skip();
+      const nextSong = await skipTrackSafely(player);
 
       const embed = new EmbedBuilder()
         .setColor(0x5865F2)

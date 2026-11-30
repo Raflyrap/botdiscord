@@ -1,5 +1,5 @@
 const { SlashCommandBuilder, MessageFlags, PermissionsBitField, EmbedBuilder } = require('discord.js');
-const { formatDuration, searchTrackWithFallback } = require('../lavalinkHelper');
+const { formatDuration, searchTrackWithFallback, buildMusicControlRows } = require('../lavalinkHelper');
 const { getTemplateConfig } = require('../templateSetupHelper');
 
 module.exports = {
@@ -208,7 +208,10 @@ module.exports = {
           embed.setThumbnail(res.tracks[0].info.artworkUrl);
         }
 
-        return interaction.editReply({ embeds: [embed] });
+        return interaction.editReply({
+          embeds: [embed],
+          components: buildMusicControlRows(player),
+        });
       }
 
       // KASUS 2: Lagu Satuan (Hasil pencarian judul lagu atau link lagu tunggal)
