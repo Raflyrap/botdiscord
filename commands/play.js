@@ -98,6 +98,22 @@ module.exports = {
         return interaction.editReply('Server audio sedang menghubungkan ulang ke node musik. Silakan coba kembali dalam beberapa saat!');
       }
 
+      // Lepaskan koneksi @discordjs/voice (Patroli 24/7 atau Voice AI) terlebih dahulu
+      // agar sesi voice Discord tidak bentrok / mencuri token audio dari Lavalink!
+      try {
+        const { getVoiceConnection } = require('@discordjs/voice');
+        const { stopVoiceAiSession, isGuildUsingVoiceAi } = require('../voiceAiHelper');
+        const { leavePatroliChannel } = require('../patroliHelper');
+
+        if (isGuildUsingVoiceAi(interaction.guild.id)) {
+          stopVoiceAiSession(interaction.guild.id, false);
+        }
+        if (getVoiceConnection(interaction.guild.id)) {
+          leavePatroliChannel(interaction.guild.id);
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      } catch (_) {}
+
       // Ambil player yang sudah ada atau buat player baru
       let player = lavalink.getPlayer(interaction.guildId);
       if (!player) {

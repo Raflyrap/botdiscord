@@ -208,11 +208,16 @@ client.lavalink = initLavalink(client);
 
 // Forwarding paket raw voice Discord Gateway ke LavalinkManager
 client.on('raw', (d) => {
-  // Jangan teruskan paket voice ke Lavalink jika guild sedang memakai Voice AI (@discordjs/voice)
+  // Jangan teruskan paket voice ke Lavalink jika guild sedang memakai @discordjs/voice (Voice AI atau Patroli tanpa player Lavalink)
   if ((d?.t === 'VOICE_STATE_UPDATE' || d?.t === 'VOICE_SERVER_UPDATE') && d?.d?.guild_id) {
     try {
       const { isGuildUsingVoiceAi } = require('./voiceAiHelper');
       if (isGuildUsingVoiceAi(d.d.guild_id)) return;
+
+      const { getVoiceConnection } = require('@discordjs/voice');
+      const hasDjsVoice = Boolean(getVoiceConnection(d.d.guild_id));
+      const hasLavalinkPlayer = Boolean(client.lavalink?.getPlayer(d.d.guild_id));
+      if (hasDjsVoice && !hasLavalinkPlayer) return;
     } catch (_) {}
   }
   client.lavalink?.sendRawData(d);
@@ -1813,10 +1818,13 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
     // Abaikan jika tidak ada sesi aktif
   }
 
-  // Jika bot terputus dari voice channel padahal mode patroli aktif, sambungkan kembali otomatis
+  // Jika bot terputus dari voice channel padahal mode patroli aktif (dan TIDAK sedang memutar musik Lavalink), sambungkan kembali otomatis
   try {
     if (oldState.member?.id === client.user.id && !newState.channelId) {
-      if (isPatroliActive(oldState.guild.id)) {
+      const activeLavaPlayer = client.lavalink?.getPlayer(oldState.guild.id);
+      if (activeLavaPlayer) {
+        cancelPatroliReconnect(oldState.guild.id);
+      } else if (isPatroliActive(oldState.guild.id)) {
         const cfg = getPatroliConfig(oldState.guild.id);
         if (cfg?.voiceChannelId) {
           const channel = oldState.guild.channels.cache.get(cfg.voiceChannelId);
