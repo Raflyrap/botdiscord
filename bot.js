@@ -234,18 +234,19 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.error('[LAVALINK v4] Gagal inisialisasi node:', err.message);
   }
 
-  // Auto-sync slash command global & ke setiap server (agar langsung aktif instan tanpa delay cache)
+  // Auto-sync slash command global (1x panggilan untuk seluruh server agar tidak memblokir antrean REST Discord)
   (async () => {
     try {
       const body = [...client.commands.values()].map((c) => c.data.toJSON());
       const synced = await readyClient.application.commands.set(body);
-      console.log(`[SYNC] ${synced.size} slash command berhasil disinkronkan secara global`);
+      console.log(`[SYNC] ${synced.size} slash command berhasil disinkronkan secara global untuk ${readyClient.guilds.cache.size} server`);
 
-      // Daftarkan juga langsung ke setiap server yang bot ikuti agar instan muncul di Discord (0 delay)
-      for (const [, guild] of readyClient.guilds.cache) {
-        await guild.commands.set(body).catch((e) => console.warn(`[SYNC GUILD] ${guild.name}:`, e.message));
+      // Bersihkan duplikat guild-scoped commands lama jika ada, kecuali di Official Server
+      const { getOfficialGuildId } = require('./botMonitoringHelper');
+      const officialGuild = readyClient.guilds.cache.get(getOfficialGuildId());
+      if (officialGuild) {
+        await officialGuild.commands.set([]).catch(() => {});
       }
-      console.log(`[SYNC] Berhasil disinkronkan langsung ke ${readyClient.guilds.cache.size} server`);
     } catch (err) {
       console.error('[SYNC] Gagal sinkron slash command:', err.message);
     }
@@ -292,9 +293,18 @@ client.once(Events.ClientReady, async (readyClient) => {
           );
           if (
             (cfg?.allInOneConfigured || (hasTemplateCat && !cfg?.modularOnly)) &&
-            !(cfg?.disabledFeatures && cfg.disabledFeatures.length > 0)
+            !(cfg?.disabledFeatures && cfg.disabledFeatures.length > 0) &&
+            (cfg?.templateVersion || 0) < 5
           ) {
-            console.log(`[AUTO-UPDATE SETUP] Menyinkronkan update template untuk server: ${guild.name}...`);
+            const me = guild.members.me || (await guild.members.fetchMe().catch(() => null));
+            const hasSetupPerms = me?.permissions?.has([
+              PermissionFlagsBits.ManageChannels,
+              PermissionFlagsBits.ManageRoles,
+            ]);
+            if (!hasSetupPerms) {
+              return;
+            }
+            console.log(`[AUTO-UPDATE SETUP] Menyinkronkan update template v5 untuk server: ${guild.name}...`);
             await syncServerTemplate(guild);
             console.log(`[AUTO-UPDATE SETUP] Sukses menyinkronkan template server: ${guild.name}`);
           }
@@ -1011,7 +1021,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
         dispatchLevelUpAndAchievements(interaction.guild, interaction.member, interaction.user, interaction.channel, reward).catch(() => {});
         return;
       } catch (err) {
-        console.error('Error saat tombol tebak koin:', err);
+        if (err?.code === 10062 || err?.code === 40060) return;
+        console.error('Error saat tombol tebak koin:', err.message || err);
         if (!interaction.replied && !interaction.deferred) {
           await interaction.reply({ content: 'Gagal memproses tebak koin. Coba lagi!', flags: MessageFlags.Ephemeral }).catch(() => {});
         }

@@ -114,8 +114,18 @@ module.exports = {
         }
       } catch (_) {}
 
-      // Ambil player yang sudah ada atau buat player baru
+      // Cek apakah bot benar-benar sedang berada di voice channel & memutar musik aktif
+      const botCurrentVoiceId = interaction.guild.members.me?.voice?.channelId || null;
       let player = lavalink.getPlayer(interaction.guildId);
+
+      // Bersihkan player menggantung/zombie jika bot sebenarnya sedang tidak di voice atau tidak punya lagu aktif
+      if (player && (!botCurrentVoiceId || (!player.playing && !player.paused && !player.queue.current))) {
+        try {
+          await player.destroy('ResetStalePlayer');
+        } catch (_) {}
+        player = null;
+      }
+
       if (!player) {
         player = lavalink.createPlayer({
           guildId: interaction.guild.id,
@@ -127,9 +137,13 @@ module.exports = {
         });
       }
 
-      // Pastikan player terhubung ke voice channel
-      if (!player.connected) {
+      // Pastikan player terhubung ke voice channel & handshake suara Discord siap sebelum play()
+      if (!player.connected || !botCurrentVoiceId) {
         await player.connect();
+        for (let i = 0; i < 12; i++) {
+          if (player.voice?.sessionId && player.voice?.token) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
       } else if (player.voiceChannelId !== voiceChannel.id) {
         await player.changeVoiceState({ voiceChannelId: voiceChannel.id });
       }
@@ -149,25 +163,33 @@ module.exports = {
       }
 
       const isUrl = /^https?:\/\//i.test(query);
+      const isActuallyPlaying = Boolean((player.playing || player.paused) && player.queue.current);
 
       // KASUS 1: Playlist (Spotify Playlist, YouTube Playlist, dll)
       if (res.loadType === 'playlist') {
-        await player.queue.add(res.tracks);
-
-        // Jika bot belum memutar musik, langsung putar lagu pertama
-        if (!player.playing && !player.paused) {
-          await player.play();
+        if (!isActuallyPlaying) {
+          const [firstTrack, ...restTracks] = res.tracks;
+          if (restTracks.length > 0) {
+            await player.queue.add(restTracks);
+          }
+          await player.play({ clientTrack: firstTrack });
+        } else {
+          await player.queue.add(res.tracks);
         }
 
         const playlistTitle = res.playlist?.name || 'Playlist';
         const totalDuration = res.tracks.reduce((acc, t) => acc + (t.info?.duration || 0), 0);
 
         const embed = new EmbedBuilder()
-          .setColor(0x5865F2)
-          .setAuthor({ name: 'PLAYLIST ADDED' })
+          .setColor(isActuallyPlaying ? 0x5865F2 : 0x1DB954)
+          .setAuthor({ name: isActuallyPlaying ? 'PLAYLIST ADDED TO QUEUE' : 'NOW PLAYING PLAYLIST' })
           .setTitle(playlistTitle.length > 250 ? playlistTitle.substring(0, 247) + '...' : playlistTitle)
           .setURL(isUrl ? query : null)
-          .setDescription('> Berhasil menambahkan seluruh lagu playlist ke dalam antrean.')
+          .setDescription(
+            isActuallyPlaying
+              ? '> Berhasil menambahkan seluruh lagu playlist ke dalam antrean.'
+              : `> Memutar lagu pertama **${res.tracks[0]?.info?.title || ''}** dan memasukkan sisa lagu ke antrean.`
+          )
           .addFields(
             { name: 'Jumlah Lagu', value: `\`${res.tracks.length} lagu\``, inline: true },
             { name: 'Total Durasi', value: `\`${formatDuration(totalDuration)}\``, inline: true },
@@ -185,13 +207,14 @@ module.exports = {
 
       // KASUS 2: Lagu Satuan (Hasil pencarian judul lagu atau link lagu tunggal)
       const track = res.tracks[0];
-      await player.queue.add(track);
 
-      const isAlreadyPlaying = player.playing || player.paused;
-
-      if (!isAlreadyPlaying) {
-        await player.play();
+      if (!isActuallyPlaying) {
+        await player.play({ clientTrack: track });
+      } else {
+        await player.queue.add(track);
       }
+
+      const isAlreadyPlaying = isActuallyPlaying;
 
       const titleClean = track.info.title.length > 250
         ? track.info.title.substring(0, 247) + '...'
