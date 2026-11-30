@@ -1147,6 +1147,7 @@ async function executeAddFeature(guild, featureKey, customCategory = null) {
     }
 
     case 'announcement': {
+      channelsCfg.announcementId = channel.id;
       await sendGuideIfEmpty(
         channel,
         new EmbedBuilder()

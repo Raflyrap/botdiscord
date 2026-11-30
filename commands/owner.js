@@ -259,12 +259,14 @@ module.exports = {
     // 5. /owner broadcast
     if (sub === 'broadcast') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const messageText = interaction.options.getString('pesan');
+      const rawMessageText = interaction.options.getString('pesan');
+      const messageText = rawMessageText.replace(/\\n/g, '\n');
       const title = interaction.options.getString('judul') || 'Pengumuman Resmi FlyBot';
       const imageUrl = interaction.options.getString('gambar_url');
 
       const client = interaction.client;
       const guilds = [...client.guilds.cache.values()];
+      const { getTemplateConfig, setTemplateConfig } = require('../templateSetupHelper');
 
       const broadcastEmbed = new EmbedBuilder()
         .setColor(0x5865F2)
@@ -300,35 +302,110 @@ module.exports = {
       );
 
       let successCount = 0;
+      let autoCreatedCount = 0;
       let failedCount = 0;
+
+      const ANNOUNCEMENT_KEYWORDS = [
+        'announcement',
+        'announcements',
+        'pengumuman',
+        'info-server',
+        'info-bot',
+        'bot-update',
+      ];
 
       for (const guild of guilds) {
         try {
           const botMember = guild.members.me || (await guild.members.fetchMe().catch(() => null));
-          let targetChannel = guild.systemChannel;
-
-          if (
-            !targetChannel ||
-            !targetChannel.permissionsFor(botMember)?.has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])
-          ) {
-            targetChannel = guild.channels.cache.find(
-              (c) =>
-                c.type === ChannelType.GuildText &&
-                c.permissionsFor(botMember)?.has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]) &&
-                (c.name.includes('announcement') ||
-                  c.name.includes('pengumuman') ||
-                  c.name.includes('general') ||
-                  c.name.includes('chat') ||
-                  c.name.includes('bot'))
-            );
+          if (!botMember) {
+            failedCount++;
+            continue;
           }
 
+          const canSendIn = (ch) =>
+            ch &&
+            (ch.type === ChannelType.GuildText || ch.type === ChannelType.GuildAnnouncement) &&
+            ch.permissionsFor(botMember)?.has([
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.EmbedLinks,
+            ]);
+
+          const cfg = getTemplateConfig(guild.id);
+          let targetChannel = null;
+
+          // 1. Cek dari ID announcement yang tersimpan di konfigurasi server
+          if (cfg?.channels?.announcementId) {
+            const savedCh = guild.channels.cache.get(cfg.channels.announcementId);
+            if (canSendIn(savedCh)) targetChannel = savedCh;
+          }
+
+          // 2. Cari channel yang namanya memang khusus Announcement / Pengumuman (JANGAN pernah pakai channel chat/general!)
           if (!targetChannel) {
-            targetChannel = guild.channels.cache.find(
+            targetChannel = guild.channels.cache.find((c) => {
+              if (!canSendIn(c)) return false;
+              const lower = c.name.toLowerCase();
+              return ANNOUNCEMENT_KEYWORDS.some((kw) => lower.includes(kw));
+            });
+          }
+
+          // 3. Jika server belum punya channel announcement (misal tidak pakai /setup All-in-One),
+          //    otomatis buatkan channel `📣︱announcement` read-only khusus pengumuman!
+          if (!targetChannel) {
+            if (!botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
+              failedCount++;
+              continue;
+            }
+
+            // Cari kategori informasi/official yang sudah ada di server tersebut jika ada
+            const parentCat = guild.channels.cache.find(
               (c) =>
-                c.type === ChannelType.GuildText &&
-                c.permissionsFor(botMember)?.has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])
+                c.type === ChannelType.GuildCategory &&
+                ['official', 'informasi', 'information', 'info', 'pengumuman', 'important', 'penting'].some((kw) =>
+                  c.name.toLowerCase().includes(kw)
+                )
             );
+
+            const readOnlyOverwrites = [
+              {
+                id: guild.roles.everyone.id,
+                allow: [
+                  PermissionFlagsBits.ViewChannel,
+                  PermissionFlagsBits.ReadMessageHistory,
+                  PermissionFlagsBits.AddReactions,
+                ],
+                deny: [PermissionFlagsBits.SendMessages],
+              },
+              {
+                id: client.user.id,
+                allow: [
+                  PermissionFlagsBits.ViewChannel,
+                  PermissionFlagsBits.SendMessages,
+                  PermissionFlagsBits.EmbedLinks,
+                  PermissionFlagsBits.AttachFiles,
+                  PermissionFlagsBits.ReadMessageHistory,
+                ],
+              },
+            ];
+
+            targetChannel = await guild.channels.create({
+              name: '📣︱announcement',
+              type: ChannelType.GuildText,
+              parent: parentCat ? parentCat.id : undefined,
+              position: 0,
+              topic: 'Channel resmi pengumuman server & informasi pembaruan FlyBot.',
+              permissionOverwrites: readOnlyOverwrites,
+              reason: 'Auto-create channel announcement untuk siaran resmi FlyBot',
+            }).catch(() => null);
+
+            if (targetChannel) {
+              autoCreatedCount++;
+              const nextChannels = { ...(cfg?.channels || {}), announcementId: targetChannel.id };
+              setTemplateConfig(guild.id, {
+                ...(cfg?.allInOneConfigured ? {} : { modularOnly: true }),
+                channels: nextChannels,
+              });
+            }
           }
 
           if (targetChannel) {
@@ -343,7 +420,11 @@ module.exports = {
       }
 
       return interaction.editReply({
-        content: `**Broadcast Selesai!**\n> • Berhasil dikirim ke: **${successCount} Server**\n> • Gagal / Tidak ada channel yang terbuka: **${failedCount} Server**`,
+        content:
+          `**Broadcast Selesai!**\n` +
+          `> • Berhasil dikirim ke: **${successCount} Server** *(100% hanya di channel Announcement)*\n` +
+          `> • Otomatis dibuatkan channel \`📣︱announcement\` baru: **${autoCreatedCount} Server**\n` +
+          `> • Dilewati (Bot tidak punya izin buat channel): **${failedCount} Server**`,
       });
     }
 

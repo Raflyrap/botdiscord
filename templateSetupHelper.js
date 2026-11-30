@@ -1557,6 +1557,7 @@ async function setupFullTemplate(guild) {
       rulesId: getStarted.rulesChannel.id,
       startHereId: getStarted.startHereChannel.id,
       selectRolesId: getStarted.selectRolesChannel.id,
+      announcementId: official.announcement.id,
       welcomeId: notify.welcome.id,
       leaveId: notify.leave.id,
       levelsId: notify.levels.id,
