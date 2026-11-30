@@ -127,10 +127,16 @@ module.exports = {
       }
 
       if (!player) {
+        const preferredNode =
+          (lavalink.nodeManager.nodes.get('millo-v4')?.connected && 'millo-v4') ||
+          (lavalink.nodeManager.nodes.get('jirayu-v4')?.connected && 'jirayu-v4') ||
+          undefined;
+
         player = lavalink.createPlayer({
           guildId: interaction.guild.id,
           voiceChannelId: voiceChannel.id,
           textChannelId: interaction.channel.id,
+          node: preferredNode,
           selfDeaf: true,
           selfMute: false,
           volume: 100,

@@ -297,11 +297,8 @@ client.once(Events.ClientReady, async (readyClient) => {
             (cfg?.templateVersion || 0) < 5
           ) {
             const me = guild.members.me || (await guild.members.fetchMe().catch(() => null));
-            const hasSetupPerms = me?.permissions?.has([
-              PermissionFlagsBits.ManageChannels,
-              PermissionFlagsBits.ManageRoles,
-            ]);
-            if (!hasSetupPerms) {
+            const hasAdminPerm = me?.permissions?.has(PermissionFlagsBits.Administrator);
+            if (!hasAdminPerm) {
               return;
             }
             console.log(`[AUTO-UPDATE SETUP] Menyinkronkan update template v5 untuk server: ${guild.name}...`);
@@ -1760,10 +1757,12 @@ client.on(Events.GuildMemberAdd, async (member) => {
 
 // Event saat ada member yang meninggalkan server (Leave)
 client.on(Events.GuildMemberRemove, async (member) => {
+  // Abaikan jika yang keluar adalah bot ini sendiri (saat bot di-kick / leave server)
+  if (member.id === client.user?.id) return;
+
   try {
     const channel = await resolveChannel(member.guild, 'leave');
     if (!channel) {
-      console.log(`[LEAVE] Member ${member.user.tag} keluar, tapi channel leave tidak ditemukan.`);
       return;
     }
 
@@ -1774,7 +1773,9 @@ client.on(Events.GuildMemberRemove, async (member) => {
     });
     console.log(`[LEAVE] Mengirim perpisahan ber-banner untuk ${member.user.tag} di #${channel.name}`);
   } catch (error) {
-    console.error('Error saat mengirim pesan leave:', error);
+    if (error?.code !== 50001 && error?.code !== 50013) {
+      console.error('Error saat mengirim pesan leave:', error.message || error);
+    }
   } finally {
     updateServerStats(member.guild).catch(console.error);
 

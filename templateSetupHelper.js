@@ -1618,7 +1618,11 @@ async function syncServerTemplate(guild) {
   try {
     return await setupFullTemplate(guild);
   } catch (err) {
-    console.error(`[SYNC TEMPLATE ERROR] Gagal menyinkronkan ${guild.name}:`, err);
+    if (err?.code === 50013 || err?.code === 50001) {
+      console.warn(`[SYNC TEMPLATE SKIP] Izin tidak mencukupi di server ${guild.name} (${err.message}).`);
+      return null;
+    }
+    console.error(`[SYNC TEMPLATE ERROR] Gagal menyinkronkan ${guild.name}:`, err.message || err);
     throw err;
   }
 }
