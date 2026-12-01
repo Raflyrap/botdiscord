@@ -57,6 +57,119 @@ function cleanTrackSearchTitle(rawTitle, rawAuthor = '') {
 }
 
 /**
+ * Parse teks durasi "4:03" atau "1:02:15" menjadi milidetik
+ */
+function parseDurationTextToMs(text) {
+  if (!text) return 0;
+  const parts = String(text).trim().split(':').map((n) => parseInt(n, 10));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 3) return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
+  if (parts.length === 2) return (parts[0] * 60 + parts[1]) * 1000;
+  return 0;
+}
+
+/**
+ * Fallback lokal ekstraksi daftar lagu Playlist YouTube langsung via youtubei.js
+ * (Mendukung format baru YouTube LockupView & format lama PlaylistVideo — 100% jalan walau IP Lavalink diblokir YouTube!)
+ */
+async function fetchYouTubePlaylistLocal(listId, manager, requester) {
+  try {
+    const { Innertube } = require('youtubei.js');
+    const yt = await Innertube.create({ retrieve_player: false });
+    const pl = await yt.getPlaylist(listId);
+    if (!pl || !Array.isArray(pl.videos) || pl.videos.length === 0) return null;
+
+    const playlistName = pl.info?.title || 'YouTube Playlist';
+    const items = [];
+
+    for (const v of pl.videos.slice(0, 50)) {
+      let id = v.id || v.content_id || null;
+      let title = '';
+      let author = '';
+      let durationMs = 0;
+      let artworkUrl = null;
+
+      if (v.type === 'LockupView' || v.metadata?.title) {
+        title = v.metadata?.title?.text || v.metadata?.title?.toString?.() || '';
+        author =
+          v.metadata?.metadata?.metadata_rows?.[0]?.metadata_parts?.[0]?.text?.text || '';
+        artworkUrl = v.content_image?.image?.[0]?.url || null;
+        const badgeText = v.content_image?.overlays?.[0]?.badges?.[0]?.text || '';
+        durationMs = parseDurationTextToMs(badgeText);
+      } else {
+        title = v.title?.text || v.title?.toString?.() || '';
+        author = v.author?.name || '';
+        durationMs = (v.duration?.seconds || 0) * 1000;
+        artworkUrl = v.thumbnails?.[0]?.url || null;
+      }
+
+      if (!title || title === '[Private video]' || title === '[Deleted video]') continue;
+      const vidId = id || `${Date.now()}_${items.length}`;
+      const uri = id ? `https://www.youtube.com/watch?v=${id}` : `https://www.youtube.com/playlist?list=${listId}`;
+
+      const unresolved = manager.utils.buildUnresolvedTrack(
+        {
+          title,
+          author,
+          duration: durationMs,
+          uri,
+          artworkUrl: artworkUrl || (id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null),
+          sourceName: 'youtube',
+          identifier: vidId,
+        },
+        requester
+      );
+      items.push(unresolved);
+    }
+
+    if (items.length === 0) return null;
+    return {
+      loadType: 'playlist',
+      playlist: { name: playlistName, title: playlistName },
+      tracks: items,
+    };
+  } catch (err) {
+    console.warn('[LOCAL YT PLAYLIST FALLBACK WARN]:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Pastikan seluruh node yang connected sudah punya node.info (auto-heal jika ON-OPEN-FETCH timeout atau sehabis /update hot-reload)
+ */
+async function ensureNodesHealthy(manager) {
+  if (!manager?.nodeManager?.nodes) return;
+
+  // Jika bot di-update pakai /update (tanpa restart), otomatis suntikkan node jirayu-v4 jika belum terdaftar!
+  if (!manager.nodeManager.nodes.has('jirayu-v4')) {
+    try {
+      const newNode = manager.nodeManager.createNode({
+        id: 'jirayu-v4',
+        host: 'lavalink.jirayu.net',
+        port: 13592,
+        authorization: 'youshallnotpass',
+        secure: false,
+        requestTimeout: 20000,
+        retryDelay: 8000,
+        retryAmount: 50,
+      });
+      newNode.connect();
+    } catch (_) {}
+  }
+
+  await Promise.all(
+    [...manager.nodeManager.nodes.values()].map(async (n) => {
+      if (n.connected && !n.info) {
+        try {
+          const info = await n.fetchInfo();
+          if (info) n.info = info;
+        } catch (_) {}
+      }
+    })
+  );
+}
+
+/**
  * Ambil metadata judul & channel dari YouTube oEmbed (bebas blokir login/bot YouTube)
  */
 async function fetchYouTubeOembedMeta(url) {
@@ -634,17 +747,26 @@ async function handleMusicControlButton(interaction) {
  */
 async function searchTrackWithFallback(player, query, requester) {
   const isUrl = /^https?:\/\//i.test(query);
+  const manager = player.LavalinkManager;
+
+  // Auto-heal node.info jika ada node connected yang belum punya info (atau baru di-hot-reload lewat /update)
+  await ensureNodesHealthy(manager);
 
   // Helper untuk mencoba search hanya pada node yang benar-benar READY (connected + node.info tersedia + mendukung source)
   async function executeSearch(searchOptions) {
     const reqSource = searchOptions?.source || null;
-    const primaryNode = isNodeReady(player.node, reqSource)
+    const isLinkSearch = reqSource === 'link' || (!reqSource && /^https?:\/\//i.test(searchOptions?.query || ''));
+    const checkSrc = isLinkSearch ? null : reqSource;
+
+    const primaryNode = isNodeReady(player.node, checkSrc)
       ? player.node
-      : [...(player.LavalinkManager?.nodeManager?.nodes?.values() || [])].find((n) => isNodeReady(n, reqSource));
+      : [...(manager?.nodeManager?.nodes?.values() || [])].find((n) => isNodeReady(n, checkSrc));
+
+    const payloadToSearch = isLinkSearch ? searchOptions.query : searchOptions;
 
     if (primaryNode) {
       try {
-        const res = await primaryNode.search(searchOptions, requester);
+        const res = await primaryNode.search(payloadToSearch, requester);
         if (res && res.tracks && res.tracks.length > 0 && res.loadType !== 'empty' && res.loadType !== 'error') {
           return res;
         }
@@ -653,12 +775,11 @@ async function searchTrackWithFallback(player, query, requester) {
       }
     }
 
-    const manager = player.LavalinkManager;
     if (manager?.nodeManager?.nodes) {
       for (const [, node] of manager.nodeManager.nodes) {
-        if (isNodeReady(node, reqSource) && node.id !== primaryNode?.id) {
+        if (isNodeReady(node, checkSrc) && node.id !== primaryNode?.id) {
           try {
-            const res = await node.search(searchOptions, requester);
+            const res = await node.search(payloadToSearch, requester);
             if (res && res.tracks && res.tracks.length > 0 && res.loadType !== 'empty' && res.loadType !== 'error') {
               return res;
             }
@@ -686,23 +807,48 @@ async function searchTrackWithFallback(player, query, requester) {
 
   // === KASUS 1: LINK YOUTUBE / YOUTUBE MUSIC ===
   if (isUrl && isYouTubeUrl(query)) {
-    const isPlaylistUrl = /[?&]list=/i.test(query);
+    const listMatch = query.match(/[?&]list=([a-zA-Z0-9_-]+)/i);
 
     // Jika Playlist YouTube:
-    // HANYA konversi Lagu #1 di awal! JANGAN jalankan loop background karena memicu rate-limit & memutus koneksi node Lavalink!
-    // Lagu #2, #3, dst akan otomatis dikonversi satu per satu tepat saat lagu sebelumnya selesai (on-demand di trackEnd / trackError).
-    if (isPlaylistUrl) {
-      const rawPlaylist = await executeSearch({ query });
-      if (rawPlaylist?.loadType === 'playlist' && rawPlaylist.tracks?.length > 0) {
+    // 1. Coba muat lewat Lavalink dengan URL bersih (tanpa &si=...)
+    // 2. Jika semua node Lavalink gagal/diblokir YouTube, ekstrak langsung dari YouTube lokal via youtubei.js!
+    // 3. Konversi Lagu #1 langsung ke Deezer/Spotify/SoundCloud, dan bungkus sisa lagu sebagai UnresolvedTrack aman!
+    if (listMatch && listMatch[1]) {
+      const listId = listMatch[1];
+      const cleanPlaylistUrl = `https://www.youtube.com/playlist?list=${listId}`;
+
+      let rawPlaylist = await executeSearch({ query: cleanPlaylistUrl, source: 'link' });
+      if (!rawPlaylist || rawPlaylist.loadType !== 'playlist' || !rawPlaylist.tracks?.length) {
+        rawPlaylist = await fetchYouTubePlaylistLocal(listId, manager, requester);
+      }
+
+      if (rawPlaylist && rawPlaylist.tracks?.length > 0) {
         const rawTracks = rawPlaylist.tracks.slice(0, 50);
         const firstCleanQ = cleanTrackSearchTitle(rawTracks[0].info?.title, rawTracks[0].info?.author);
         const firstResolved = await resolvePlayableByTitle(firstCleanQ);
         const firstTrack = firstResolved?.tracks?.[0] || rawTracks[0];
 
+        // Bungkus sisa lagu sebagai UnresolvedTrack agar Lavalink tidak pernah memutar stream YouTube mentah yang diblokir login
+        const safeRemaining = rawTracks.slice(1).map((t) => {
+          if (!t.encoded && typeof t.resolve === 'function') return t;
+          return manager.utils.buildUnresolvedTrack(
+            {
+              title: t.info?.title || 'Track',
+              author: t.info?.author || '',
+              duration: t.info?.duration || 0,
+              uri: t.info?.uri || cleanPlaylistUrl,
+              artworkUrl: t.info?.artworkUrl || null,
+              sourceName: 'youtube',
+              identifier: t.info?.identifier || `${Date.now()}`,
+            },
+            requester
+          );
+        });
+
         return {
           loadType: 'playlist',
-          playlist: rawPlaylist.playlist,
-          tracks: [firstTrack, ...rawTracks.slice(1)],
+          playlist: rawPlaylist.playlist || { name: 'YouTube Playlist' },
+          tracks: [firstTrack, ...safeRemaining],
         };
       }
     }
@@ -728,7 +874,7 @@ async function searchTrackWithFallback(player, query, requester) {
 
   // === KASUS 2: URL NON-YOUTUBE (Spotify, SoundCloud, Deezer, Apple Music) ===
   if (isUrl) {
-    return (await executeSearch({ query })) || { loadType: 'empty', tracks: [] };
+    return (await executeSearch({ query, source: 'link' })) || { loadType: 'empty', tracks: [] };
   }
 
   // === KASUS 3: PENCARIAN TEKS JUDUL LAGU ===
