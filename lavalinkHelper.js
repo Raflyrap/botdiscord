@@ -353,36 +353,36 @@ function buildMusicControlRows(player, disabled = false) {
   const repeatMode = player?.repeatMode || 'off';
   const loopLabel =
     repeatMode === 'track'
-      ? '🔂 Loop: Lagu'
+      ? 'Loop: Lagu'
       : repeatMode === 'queue'
-        ? '🔁 Loop: Antrean'
-        : '🔁 Loop: Off';
+        ? 'Loop: Antrean'
+        : 'Loop: Off';
   const loopStyle = repeatMode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success;
 
   const row1 = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('btn_music_prev')
-      .setLabel('⏮️ Prev')
+      .setLabel('Prev')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_pause_toggle')
-      .setLabel(isPaused ? '▶️ Resume' : '⏸️ Pause')
+      .setLabel(isPaused ? 'Resume' : 'Pause')
       .setStyle(isPaused ? ButtonStyle.Success : ButtonStyle.Primary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_skip')
-      .setLabel('⏭️ Skip')
+      .setLabel('Skip')
       .setStyle(ButtonStyle.Primary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_shuffle')
-      .setLabel('🔀 Acak')
+      .setLabel('Acak')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_queue')
-      .setLabel(`📜 Queue (${player?.queue?.tracks?.length || 0})`)
+      .setLabel(`Queue (${player?.queue?.tracks?.length || 0})`)
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled)
   );
@@ -395,22 +395,22 @@ function buildMusicControlRows(player, disabled = false) {
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_voldown')
-      .setLabel('🔉 Vol -')
+      .setLabel('Vol -')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_volup')
-      .setLabel('🔊 Vol +')
+      .setLabel('Vol +')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_replay')
-      .setLabel('🔄 Ulang')
+      .setLabel('Ulang')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId('btn_music_stop')
-      .setLabel('⏹️ Stop')
+      .setLabel('Stop')
       .setStyle(ButtonStyle.Danger)
       .setDisabled(disabled)
   );
@@ -451,7 +451,7 @@ function buildQueuePagePayload(player, page = 0) {
   const embed = new EmbedBuilder()
     .setColor(0x5865F2)
     .setAuthor({ name: 'SERVER MUSIC QUEUE' })
-    .setTitle(`📜 Daftar Antrean Musik (Halaman ${safePage + 1}/${totalPages})`)
+    .setTitle(`Daftar Antrean Musik (Halaman ${safePage + 1}/${totalPages})`)
     .setDescription(
       (currentSong
         ? `**Sedang Diputar:**\n[**${currentSong.info.title}**](${currentSong.info.uri || 'https://discord.com'})\n` +
@@ -471,22 +471,22 @@ function buildQueuePagePayload(player, page = 0) {
   const navRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`btn_music_qpage_${safePage - 1}`)
-      .setLabel('⬅️ Sebelumnya')
+      .setLabel('Sebelumnya')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(safePage <= 0),
     new ButtonBuilder()
       .setCustomId(`btn_music_qpage_${safePage + 1}`)
-      .setLabel('Berikutnya ➡️')
+      .setLabel('Berikutnya')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(safePage >= totalPages - 1),
     new ButtonBuilder()
       .setCustomId('btn_music_shuffle')
-      .setLabel('🔀 Acak Antrean')
+      .setLabel('Acak Antrean')
       .setStyle(ButtonStyle.Primary)
       .setDisabled(tracks.length <= 1),
     new ButtonBuilder()
       .setCustomId('btn_music_skip')
-      .setLabel('⏭️ Skip Lagu')
+      .setLabel('Skip Lagu')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(!currentSong)
   );
@@ -579,7 +579,7 @@ async function handleMusicControlButton(interaction) {
       }
       await refreshPanelMessage();
       return await interaction.reply({
-        content: player.paused ? '⏸️ Musik dijeda.' : '▶️ Musik dilanjutkan kembali!',
+        content: player.paused ? 'Musik dijeda.' : 'Musik dilanjutkan kembali.',
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -591,8 +591,8 @@ async function handleMusicControlButton(interaction) {
       const nextPlayed = await skipTrackSafely(player);
       return await interaction.editReply({
         content: nextPlayed
-          ? `⏭️ Melewati **${oldTitle}** → Memutar **${nextPlayed.info?.title || 'Lagu berikutnya'}**!`
-          : `⏭️ Melewati **${oldTitle}**. Antrean lagu telah habis.`,
+          ? `Melewati **${oldTitle}** -> Memutar **${nextPlayed.info?.title || 'Lagu berikutnya'}**.`
+          : `Melewati **${oldTitle}**. Antrean lagu telah habis.`,
       });
     }
 
@@ -603,7 +603,7 @@ async function handleMusicControlButton(interaction) {
       if (!prevTrack) {
         await player.seek(0).catch(() => {});
         return await interaction.editReply({
-          content: '⏮️ Belum ada riwayat lagu sebelumnya — memutar ulang lagu saat ini dari awal (`00:00`)!',
+          content: 'Belum ada riwayat lagu sebelumnya — memutar ulang lagu saat ini dari awal (`00:00`).',
         });
       }
       if (player.queue.current) {
@@ -614,7 +614,7 @@ async function handleMusicControlButton(interaction) {
         : prevTrack;
       await player.play({ clientTrack: resolvedPrev });
       return await interaction.editReply({
-        content: `⏮️ Kembali memutar lagu sebelumnya: **${resolvedPrev.info?.title || 'Lagu'}**!`,
+        content: `Kembali memutar lagu sebelumnya: **${resolvedPrev.info?.title || 'Lagu'}**.`,
       });
     }
 
@@ -622,7 +622,7 @@ async function handleMusicControlButton(interaction) {
     if (customId === 'btn_music_shuffle') {
       if (player.queue.tracks.length <= 1) {
         return await interaction.reply({
-          content: 'Minimal harus ada **2 lagu** di antrean berikutnya untuk diacak!',
+          content: 'Minimal harus ada **2 lagu** di antrean berikutnya untuk diacak.',
           flags: MessageFlags.Ephemeral,
         });
       }
@@ -645,7 +645,7 @@ async function handleMusicControlButton(interaction) {
         .join('\n');
 
       return await interaction.editReply({
-        content: `🔀 Berhasil mengacak **${player.queue.tracks.length} lagu** di antrean!\n\n**5 Lagu Berikutnya:**\n${preview}`,
+        content: `Berhasil mengacak **${player.queue.tracks.length} lagu** di antrean.\n\n**5 Lagu Berikutnya:**\n${preview}`,
       });
     }
 
@@ -670,10 +670,10 @@ async function handleMusicControlButton(interaction) {
       await refreshPanelMessage();
       const modeText =
         nextMode === 'track'
-          ? '🔂 Mode Loop: **Ulang 1 Lagu**'
+          ? 'Mode Loop: **Ulang 1 Lagu**'
           : nextMode === 'queue'
-            ? '🔁 Mode Loop: **Ulang Seluruh Antrean**'
-            : '🔁 Mode Loop: **Nonaktif (Off)**';
+            ? 'Mode Loop: **Ulang Seluruh Antrean**'
+            : 'Mode Loop: **Nonaktif (Off)**';
       return await interaction.reply({ content: modeText, flags: MessageFlags.Ephemeral });
     }
 
@@ -693,7 +693,7 @@ async function handleMusicControlButton(interaction) {
       }
       await refreshPanelMessage();
       return await interaction.reply({
-        content: `🔊 Volume diatur ke **${newVol}%**`,
+        content: `Volume diatur ke **${newVol}%**.`,
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -702,7 +702,7 @@ async function handleMusicControlButton(interaction) {
     if (customId === 'btn_music_replay') {
       await player.seek(0);
       return await interaction.reply({
-        content: `🔄 Memutar ulang **${player.queue.current?.info?.title || 'lagu'}** dari awal (\`00:00\`)!`,
+        content: `Memutar ulang **${player.queue.current?.info?.title || 'lagu'}** dari awal (\`00:00\`).`,
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -724,7 +724,7 @@ async function handleMusicControlButton(interaction) {
         if (vCh) setTimeout(() => joinPatroliChannel(vCh), 1000);
       }
       return await interaction.reply({
-        content: `⏹️ Pemutaran musik dihentikan oleh <@${interaction.user.id}> dan seluruh antrean dibersihkan.`,
+        content: `Pemutaran musik dihentikan oleh <@${interaction.user.id}> dan seluruh antrean dibersihkan.`,
       });
     }
   } catch (err) {
