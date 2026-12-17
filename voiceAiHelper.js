@@ -51,6 +51,57 @@ function convert24kMonoTo48kStereo(mono24kBuf) {
 }
 
 /**
+ * Konversi 48kHz Stereo 16-bit PCM (Discord) ke 16kHz Mono 16-bit PCM (Gemini Live)
+ * Downsampling eksak 3:1 dengan perataan 3 frame stereo (anti-aliasing bersih)
+ */
+function convert48kStereoTo16kMono(stereo48kBuf) {
+  const numFrames = Math.floor(stereo48kBuf.length / 4);
+  const targetFrames = Math.floor(numFrames / 3);
+  const mono16kBuf = Buffer.alloc(targetFrames * 2);
+
+  let outOffset = 0;
+  for (let i = 0; i + 2 < numFrames; i += 3) {
+    let sum = 0;
+    for (let k = 0; k < 3; k++) {
+      const off = (i + k) * 4;
+      const left = stereo48kBuf.readInt16LE(off);
+      const right = stereo48kBuf.readInt16LE(off + 2);
+      sum += (left + right) / 2;
+    }
+    const filteredMono = Math.max(-32768, Math.min(32767, Math.round(sum / 3)));
+    mono16kBuf.writeInt16LE(filteredMono, outOffset);
+    outOffset += 2;
+  }
+  return mono16kBuf.subarray(0, outOffset);
+}
+
+/**
+ * Mapping pilihan suara /aivoice ke Prebuilt Voice Gemini Live API
+ */
+function mapVoiceToGemini(voiceType = 'alloy') {
+  const v = String(voiceType || 'alloy').toLowerCase().trim();
+  const map = {
+    alloy: 'Puck',
+    ash: 'Puck',
+    echo: 'Charon',
+    verse: 'Charon',
+    ballad: 'Fenrir',
+    coral: 'Aoede',
+    shimmer: 'Leda',
+    sage: 'Kore',
+    puck: 'Puck',
+    charon: 'Charon',
+    kore: 'Kore',
+    fenrir: 'Fenrir',
+    aoede: 'Aoede',
+    leda: 'Leda',
+    orus: 'Orus',
+    zephyr: 'Zephyr',
+  };
+  return map[v] || 'Puck';
+}
+
+/**
  * Konversi 48kHz Stereo 16-bit PCM (Discord) ke 24kHz Mono 16-bit PCM (OpenAI Realtime)
  * dengan perataan channel kiri-kanan dan anti-aliasing filter
  */
@@ -169,12 +220,175 @@ async function buildGuildContext(guild, voiceChannel) {
 }
 
 /**
- * Hubungkan ke WebSocket OpenAI Realtime API (GA Model gpt-realtime-mini)
+ * Bangun instruksi sistem Voice AI
+ */
+function buildVoiceSystemInstructions(session) {
+  return (
+    'Kamu adalah Bot Fly (biasa dipanggil Fly), teman tongkrongan AI yang sedang berbicara LANGSUNG lewat suara di Voice Channel Discord.\n\n' +
+    'ATURAN UTAMA IDENTITAS & PERCAKAPAN REAL-TIME:\n' +
+    '1. IDENTITAS: Nama kamu adalah "Bot Fly" (atau Fly). Kalau ada yang bertanya kamu terbuat dari siapa, siapa pembuatmu, atau siapa pencipta/developer kamu, jawab santai kalau kamu dibuat oleh Rafly yang biasa dipanggil Fly.\n' +
+    '2. Karaktermu santai, asik, humoris, dan ekspresif layaknya sahabat tongkrongan anak gaul Jakarta / Jaksel.\n' +
+    '3. SELALU gunakan kata "gue" untuk diri sendiri dan "lo" untuk lawan bicara. Panggil bro/bray/sob.\n' +
+    '4. JAWAB SINGKAT, PADAT, DAN TO-THE-POINT (maksimal 1 sampai 2 kalimat saja!). Hindari ceramah atau daftar yang kepanjangan agar percakapan tetap interaktif.\n' +
+    '5. Bicaralah dengan intonasi hidup, bernapas, rileks, dan ekspresif. DILARANG KERAS menggunakan bahasa formal/kaku seperti "saya", "anda", atau "tentu saja".\n' +
+    '6. Jangan sebut simbol markdown atau emoji apa pun karena ini adalah obrolan suara langsung.\n\n' +
+    session.guildContext
+  );
+}
+
+/**
+ * Hubungkan ke WebSocket Realtime API (Utamakan Google Gemini Live Native Audio, cadangan OpenAI Realtime)
  */
 function connectRealtimeWebSocket(session) {
+  const geminiKey = process.env.GEMINI_API_KEY;
+  if (geminiKey) {
+    return connectGeminiLiveWebSocket(session, geminiKey);
+  }
+  return connectOpenAIRealtimeWebSocket(session);
+}
+
+/**
+ * Hubungkan ke Google Gemini Live API (Native Audio Realtime 24kHz)
+ */
+function connectGeminiLiveWebSocket(session, apiKey) {
+  session.provider = 'gemini';
+  session.wsReady = false;
+
+  const modelName = process.env.GEMINI_LIVE_MODEL || 'models/gemini-2.5-flash-native-audio-latest';
+  const voiceName = mapVoiceToGemini(session.voiceType);
+  const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const ws = new WebSocket(url);
+
+  let currentAudioDeltas = [];
+  let currentTranscript = '';
+
+  ws.addEventListener('open', () => {
+    console.log(`[GEMINI LIVE WS] Terhubung ke ${modelName} (voice: ${voiceName}) untuk Guild ${session.guildId}`);
+    ws.send(
+      JSON.stringify({
+        setup: {
+          model: modelName,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName,
+                },
+              },
+            },
+          },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: true,
+            },
+          },
+          outputAudioTranscription: {},
+          systemInstruction: {
+            parts: [{ text: buildVoiceSystemInstructions(session) }],
+          },
+        },
+      })
+    );
+  });
+
+  ws.addEventListener('message', async (event) => {
+    try {
+      const raw =
+        typeof event.data === 'string'
+          ? event.data
+          : Buffer.from(await event.data.arrayBuffer()).toString('utf8');
+      const data = JSON.parse(raw);
+
+      if (data.setupComplete) {
+        session.wsReady = true;
+        console.log(`[GEMINI LIVE WS] Sesi siap melayani suara untuk Guild ${session.guildId}`);
+        if (session.pendingGreetingText) {
+          const textToSend = session.pendingGreetingText;
+          session.pendingGreetingText = null;
+          sendRealtimeTextMessage(session, textToSend);
+        }
+        return;
+      }
+
+      if (data.serverContent?.outputTranscription?.text) {
+        currentTranscript += data.serverContent.outputTranscription.text;
+      }
+
+      if (data.serverContent?.modelTurn?.parts) {
+        for (const part of data.serverContent.modelTurn.parts) {
+          if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith('audio/')) {
+            currentAudioDeltas.push(Buffer.from(part.inlineData.data, 'base64'));
+          }
+        }
+      }
+
+      if (data.serverContent?.turnComplete) {
+        if (currentAudioDeltas.length > 0) {
+          const mono24kFull = Buffer.concat(currentAudioDeltas);
+          currentAudioDeltas = [];
+
+          if (currentTranscript.trim()) {
+            console.log(`[GEMINI LIVE REPLY] Fly AI: "${currentTranscript.trim()}"`);
+            currentTranscript = '';
+          }
+
+          playRealtimeAudio(session, mono24kFull);
+        } else {
+          session.isProcessing = false;
+          session.isSpeaking = false;
+        }
+      }
+
+      if (data.error) {
+        console.error('[GEMINI LIVE ERROR]', data.error);
+        session.isProcessing = false;
+        session.isSpeaking = false;
+      }
+    } catch (err) {
+      console.error('[GEMINI LIVE PARSE ERROR]', err);
+    }
+  });
+
+  ws.addEventListener('close', (ev) => {
+    session.wsReady = false;
+    console.log(`[GEMINI LIVE WS] Terputus untuk Guild ${session.guildId} (code: ${ev.code}${ev.reason ? `, reason: ${ev.reason}` : ''})`);
+    if (activeSessions.has(session.guildId) && !session.isLeaving) {
+      const guild = session.client?.guilds?.cache?.get(session.guildId);
+      const channel = guild?.channels?.cache?.get(session.channelId);
+      const hasHumans = channel?.members?.some((m) => !m.user.bot);
+
+      if (!channel || !hasHumans) {
+        console.log(`[VOICE AI] Channel kosong atau tidak ada user di Guild ${session.guildId}. Menghentikan sesi.`);
+        stopVoiceAiSession(session.guildId, false);
+        return;
+      }
+
+      setTimeout(() => {
+        if (activeSessions.has(session.guildId) && !session.isLeaving) {
+          session.ws = connectRealtimeWebSocket(session);
+        }
+      }, 2000);
+    }
+  });
+
+  ws.addEventListener('error', (err) => {
+    console.error('[GEMINI LIVE WS ERROR]', err.message || err);
+  });
+
+  return ws;
+}
+
+/**
+ * Hubungkan ke WebSocket OpenAI Realtime API (Cadangan jika GEMINI_API_KEY tidak disetel)
+ */
+function connectOpenAIRealtimeWebSocket(session) {
+  session.provider = 'openai';
+  session.wsReady = false;
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
-    console.error('[REALTIME] OPENAI_API_KEY belum disetel di .env');
+    console.error('[REALTIME] GEMINI_API_KEY dan OPENAI_API_KEY belum disetel di .env');
     return null;
   }
 
@@ -198,16 +412,7 @@ function connectRealtimeWebSocket(session) {
 
       // Konfigurasi session setelah terkoneksi
       if (data.type === 'session.created') {
-        const fullInstructions =
-          'Kamu adalah Bot Fly (biasa dipanggil Fly), teman tongkrongan AI yang sedang berbicara LANGSUNG lewat suara di Voice Channel Discord.\n\n' +
-          'ATURAN UTAMA IDENTITAS & PERCAKAPAN REAL-TIME:\n' +
-          '1. IDENTITAS: Nama kamu adalah "Bot Fly" (atau Fly). Kalau ada yang bertanya kamu terbuat dari siapa, siapa pembuatmu, atau siapa pencipta/developer kamu, jawab santai kalau kamu dibuat oleh Rafly yang biasa dipanggil Fly.\n' +
-          '2. Karaktermu santai, asik, humoris, dan ekspresif layaknya sahabat tongkrongan anak gaul Jakarta / Jaksel.\n' +
-          '3. SELALU gunakan kata "gue" untuk diri sendiri dan "lo" untuk lawan bicara. Panggil bro/bray/sob.\n' +
-          '4. JAWAB SINGKAT, PADAT, DAN TO-THE-POINT (maksimal 1 sampai 2 kalimat saja!). Hindari ceramah atau daftar yang kepanjangan agar percakapan tetap interaktif.\n' +
-          '5. Bicaralah dengan intonasi hidup, bernapas, rileks, dan ekspresif. DILARANG KERAS menggunakan bahasa formal/kaku seperti "saya", "anda", atau "tentu saja".\n' +
-          '6. Jangan sebut simbol markdown atau emoji apa pun karena ini adalah obrolan suara langsung.\n\n' +
-          session.guildContext;
+        const fullInstructions = buildVoiceSystemInstructions(session);
 
         ws.send(
           JSON.stringify({
@@ -229,6 +434,12 @@ function connectRealtimeWebSocket(session) {
             },
           })
         );
+        session.wsReady = true;
+        if (session.pendingGreetingText) {
+          const textToSend = session.pendingGreetingText;
+          session.pendingGreetingText = null;
+          sendRealtimeTextMessage(session, textToSend);
+        }
       }
 
       // KONTROL MEMORI AUDIO: Hapus item audio lama agar konteks tidak menumpuk
@@ -455,19 +666,14 @@ async function startVoiceAiSession(voiceChannel, textChannel, voiceType = 'alloy
 
   activeSessions.set(guildId, session);
 
-  // Buka koneksi streaming OpenAI Realtime
+  // Buka koneksi streaming Realtime (Gemini Live / OpenAI)
+  if (options.initialGreeting !== false) {
+    session.pendingGreetingText =
+      typeof options.initialGreeting === 'string'
+        ? options.initialGreeting
+        : 'Ucapkan salam sapaan santai dan akrab khas tongkrongan (misalnya: "Halo bro! Gua Bot Fly udah standby nih di voice, ada yang mau diobrolin?"). Sapa dengan asik!';
+  }
   session.ws = connectRealtimeWebSocket(session);
-
-  // Sapaan suara pertama saat join
-  setTimeout(() => {
-    if (options.initialGreeting !== false) {
-      const greetingText =
-        typeof options.initialGreeting === 'string'
-          ? options.initialGreeting
-          : 'Ucapkan salam sapaan santai dan akrab khas tongkrongan (misalnya: "Halo bro! Gua Bot Fly udah standby nih di voice, ada yang mau diobrolin?"). Sapa dengan asik!';
-      sendRealtimeTextMessage(session, greetingText);
-    }
-  }, 1000);
 
   // Tangkap saat ada user mulai berbicara di voice
   connection.receiver.speaking.on('start', (userId) => {
@@ -502,6 +708,23 @@ function sendRealtimeTextMessage(session, text) {
   if (!session.ws || session.ws.readyState !== 1) return;
 
   session.isProcessing = true;
+  if (session.provider === 'gemini') {
+    session.ws.send(
+      JSON.stringify({
+        clientContent: {
+          turns: [
+            {
+              role: 'user',
+              parts: [{ text }],
+            },
+          ],
+          turnComplete: true,
+        },
+      })
+    );
+    return;
+  }
+
   session.ws.send(
     JSON.stringify({
       type: 'conversation.item.create',
@@ -564,22 +787,43 @@ function handleUserSpeaking(session, userId) {
       if (session.isProcessing || session.isSpeaking) return;
       session.isProcessing = true;
 
-      // Konversi Discord 48kHz stereo ke 24kHz mono dengan filtering
-      const mono24k = convert48kStereoTo24kMono(pcmBuffer);
+      if (session.ws && session.ws.readyState === 1 && session.wsReady !== false) {
+        if (session.provider === 'gemini') {
+          const mono16k = convert48kStereoTo16kMono(pcmBuffer);
+          console.log(`[GEMINI LIVE STREAM] Mengirim audio mic caller ${userId} (${mono16k.length} byte, RMS: ${Math.round(rms)}) ke Gemini Live...`);
 
-      if (session.ws && session.ws.readyState === 1) {
-        console.log(`[REALTIME STREAM] Mengirim audio mic caller ${userId} (${mono24k.length} byte, RMS: ${Math.round(rms)}) ke OpenAI...`);
+          session.ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+          for (let off = 0; off < mono16k.length; off += 16000) {
+            const slice = mono16k.subarray(off, off + 16000);
+            session.ws.send(
+              JSON.stringify({
+                realtimeInput: {
+                  audio: {
+                    mimeType: 'audio/pcm;rate=16000',
+                    data: slice.toString('base64'),
+                  },
+                },
+              })
+            );
+          }
+          session.ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+          session.stats.questionsAnswered++;
+        } else {
+          // Konversi Discord 48kHz stereo ke 24kHz mono untuk OpenAI Realtime
+          const mono24k = convert48kStereoTo24kMono(pcmBuffer);
+          console.log(`[REALTIME STREAM] Mengirim audio mic caller ${userId} (${mono24k.length} byte, RMS: ${Math.round(rms)}) ke OpenAI...`);
 
-        session.ws.send(
-          JSON.stringify({
-            type: 'input_audio_buffer.append',
-            audio: mono24k.toString('base64'),
-          })
-        );
+          session.ws.send(
+            JSON.stringify({
+              type: 'input_audio_buffer.append',
+              audio: mono24k.toString('base64'),
+            })
+          );
 
-        session.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-        session.ws.send(JSON.stringify({ type: 'response.create' }));
-        session.stats.questionsAnswered++;
+          session.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+          session.ws.send(JSON.stringify({ type: 'response.create' }));
+          session.stats.questionsAnswered++;
+        }
       } else {
         session.isProcessing = false;
       }

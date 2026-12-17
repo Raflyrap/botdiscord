@@ -1,7 +1,13 @@
 const OpenAI = require('openai');
 const { FLYBOT_KNOWLEDGE } = require('./botFeaturesKnowledge');
 
-// Inisialisasi client OpenAI
+const GEMINI_CHAT_MODELS = [
+  process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+].filter((v, i, arr) => v && arr.indexOf(v) === i);
+
+// Inisialisasi client OpenAI (cadangan jika GEMINI_API_KEY tidak tersedia)
 let openaiClient = null;
 
 function getOpenAIClient() {
@@ -11,6 +17,146 @@ function getOpenAIClient() {
     });
   }
   return openaiClient;
+}
+
+/**
+ * Konversi URL gambar menjadi base64 inlineData untuk Gemini Vision
+ */
+async function fetchImageAsInlineData(imageUrl) {
+  try {
+    const res = await fetch(imageUrl, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+    const buf = Buffer.from(await res.arrayBuffer());
+    return {
+      inlineData: {
+        mimeType: contentType.startsWith('image/') ? contentType : 'image/jpeg',
+        data: buf.toString('base64'),
+      },
+    };
+  } catch (err) {
+    console.warn('[GEMINI VISION FETCH WARN]:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Panggil Google Gemini REST API (mendukung multi-turn chat + Vision)
+ */
+async function callGeminiChat(systemText, historyMessages, { maxOutputTokens = 1500, temperature = 0.7 } = {}) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY belum disetel di file .env!');
+  }
+
+  const contents = [];
+  for (const msg of historyMessages) {
+    const role = msg.role === 'assistant' ? 'model' : 'user';
+    const parts = [];
+
+    if (Array.isArray(msg.content)) {
+      for (const item of msg.content) {
+        if (item.type === 'text' && item.text) {
+          parts.push({ text: item.text });
+        } else if (item.type === 'image_url' && item.image_url?.url) {
+          const inlinePart = await fetchImageAsInlineData(item.image_url.url);
+          if (inlinePart) parts.push(inlinePart);
+        }
+      }
+    } else if (typeof msg.content === 'string' && msg.content.trim()) {
+      parts.push({ text: msg.content });
+    }
+
+    if (parts.length > 0) {
+      contents.push({ role, parts });
+    }
+  }
+
+  let lastErr = null;
+  for (const modelName of GEMINI_CHAT_MODELS) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(25000),
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemText }],
+          },
+          contents,
+          generationConfig: {
+            maxOutputTokens,
+            temperature,
+          },
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = data?.error?.message || `HTTP ${res.status}`;
+        lastErr = new Error(`Gemini API Error (${res.status} / ${modelName}): ${errMsg}`);
+        // Jika 503 (high demand) atau 429 (rate limit) atau 404 (model tidak tersedia), coba model Gemini cadangan berikutnya
+        if ([404, 429, 500, 503].includes(res.status)) {
+          console.warn(`[GEMINI FALLBACK] ${modelName} HTTP ${res.status}, mencoba model cadangan...`);
+          continue;
+        }
+        throw lastErr;
+      }
+
+      const replyParts = data?.candidates?.[0]?.content?.parts || [];
+      const replyText = replyParts
+        .map((p) => p.text || '')
+        .join('')
+        .trim();
+
+      if (!replyText) {
+        lastErr = new Error(`Gemini (${modelName}) tidak mengembalikan teks balasan.`);
+        continue;
+      }
+      return replyText;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw lastErr || new Error('Semua model Gemini sedang sibuk. Coba lagi sebentar ya!');
+}
+
+/**
+ * Helper terpadu: utamakan Google Gemini, fallback ke OpenAI jika tersedia
+ */
+async function generateChatReply(systemText, historyMessages, options = {}) {
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      return await callGeminiChat(systemText, historyMessages, options);
+    } catch (geminiErr) {
+      console.error('[GEMINI CHAT ERROR]:', geminiErr.message);
+      const fallbackClient = getOpenAIClient();
+      if (!fallbackClient) throw geminiErr;
+      // Fallback ke OpenAI jika GEMINI gagal
+      const response = await fallbackClient.chat.completions.create({
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'system', content: systemText }, ...historyMessages],
+        max_tokens: options.maxOutputTokens || 1500,
+        temperature: options.temperature ?? 0.7,
+      });
+      return response.choices[0]?.message?.content?.trim() || 'Tidak ada balasan dari model.';
+    }
+  }
+
+  const client = getOpenAIClient();
+  if (!client) {
+    throw new Error('GEMINI_API_KEY / OPENAI_API_KEY belum disetel di file .env!');
+  }
+
+  const response = await client.chat.completions.create({
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'system', content: systemText }, ...historyMessages],
+    max_tokens: options.maxOutputTokens || 1500,
+    temperature: options.temperature ?? 0.7,
+  });
+  return response.choices[0]?.message?.content?.trim() || 'Tidak ada balasan dari model.';
 }
 
 // Memory percakapan per user (UserId -> { lastActive: timestamp, messages: [] })
@@ -51,11 +197,10 @@ const SYSTEM_PROMPT = {
  * @returns {Promise<{success: boolean, reply?: string, error?: string, model?: string}>}
  */
 async function askAI(userId, prompt) {
-  const client = getOpenAIClient();
-  if (!client) {
+  if (!process.env.GEMINI_API_KEY && !process.env.OPENAI_API_KEY) {
     return {
       success: false,
-      error: 'OPENAI_API_KEY belum disetel di file .env!',
+      error: 'GEMINI_API_KEY belum disetel di file .env!',
     };
   }
 
@@ -93,14 +238,10 @@ async function askAI(userId, prompt) {
   userHistories.set(userId, session);
 
   try {
-    const response = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      messages: [SYSTEM_PROMPT, ...session.messages],
-      max_tokens: 1500,
+    const reply = await generateChatReply(SYSTEM_PROMPT.content, session.messages, {
+      maxOutputTokens: 1500,
       temperature: 0.7,
     });
-
-    const reply = response.choices[0]?.message?.content?.trim() || 'Tidak ada balasan dari model.';
 
     // Simpan respon bot ke riwayat
     session.messages.push({
@@ -116,10 +257,10 @@ async function askAI(userId, prompt) {
       model: 'BotFly AI Neural Engine',
     };
   } catch (error) {
-    console.error('[OPENAI ERROR]:', error);
+    console.error('[AI CHAT ERROR]:', error);
     return {
       success: false,
-      error: error.message || 'Terjadi kesalahan saat menghubungi server OpenAI.',
+      error: error.message || 'Terjadi kesalahan saat menghubungi server AI.',
     };
   }
 }
@@ -175,11 +316,10 @@ async function askEntertainmentAI(firstArg, ...rest) {
     channelType = 'ai-generating';
   }
 
-  const client = getOpenAIClient();
-  if (!client) {
+  if (!process.env.GEMINI_API_KEY && !process.env.OPENAI_API_KEY) {
     return {
       success: false,
-      error: 'OPENAI_API_KEY belum disetel di file .env!',
+      error: 'GEMINI_API_KEY belum disetel di file .env!',
     };
   }
 
@@ -290,14 +430,10 @@ async function askEntertainmentAI(firstArg, ...rest) {
   userHistories.set(histKey, session);
 
   try {
-    const response = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      messages: [systemMessage, ...session.messages],
-      max_tokens: 1600,
+    const reply = await generateChatReply(systemMessage.content, session.messages, {
+      maxOutputTokens: 1600,
       temperature: 0.75,
     });
-
-    const reply = response.choices[0]?.message?.content?.trim() || 'Tidak ada balasan dari model.';
 
     session.messages.push({
       role: 'assistant',
@@ -312,10 +448,10 @@ async function askEntertainmentAI(firstArg, ...rest) {
       model: 'BotFly AI Neural Engine',
     };
   } catch (error) {
-    console.error(`[OPENAI ${channelType.toUpperCase()} ERROR]:`, error);
+    console.error(`[AI ${channelType.toUpperCase()} ERROR]:`, error);
     return {
       success: false,
-      error: error.message || 'Terjadi kesalahan saat menghubungi server OpenAI.',
+      error: error.message || 'Terjadi kesalahan saat menghubungi server AI.',
     };
   }
 }
