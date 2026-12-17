@@ -220,7 +220,7 @@ client.on('raw', (d) => {
       if (hasDjsVoice && !hasLavalinkPlayer) return;
     } catch (_) {}
   }
-  client.lavalink?.sendRawData(d);
+  Promise.resolve(client.lavalink?.sendRawData(d)).catch(() => {});
 });
 
 client.once(Events.ClientReady, async (readyClient) => {
@@ -2487,8 +2487,8 @@ client.on(Events.MessageCreate, async (message) => {
     }
     const welcomeBack = await message.channel.send({
       content: `👋 Selamat datang kembali <@${message.author.id}>! Status AFK kamu telah dinonaktifkan.`
-    });
-    setTimeout(() => welcomeBack.delete().catch(() => {}), 6000);
+    }).catch(() => null);
+    if (welcomeBack) setTimeout(() => welcomeBack.delete().catch(() => {}), 6000);
   }
 
   // === FITUR AFK: 2. BERI TAHU JIKA MENTION USER YANG SEDANG AFK ===
@@ -2500,8 +2500,8 @@ client.on(Events.MessageCreate, async (message) => {
         const timeAgo = Math.floor((Date.now() - targetAfk.timestamp) / 1000 / 60);
         const afkWarn = await message.reply({
           content: `💤 **${mentionedUser.username}** sedang AFK sejak ${timeAgo > 0 ? `${timeAgo} menit lalu` : 'baru saja'}.\n> Alasan: *${targetAfk.reason}*`
-        });
-        setTimeout(() => afkWarn.delete().catch(() => {}), 10000);
+        }).catch(() => null);
+        if (afkWarn) setTimeout(() => afkWarn.delete().catch(() => {}), 10000);
       }
     }
   }

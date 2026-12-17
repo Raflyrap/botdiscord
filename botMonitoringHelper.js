@@ -772,6 +772,7 @@ async function sendErrorLog(client, { title = 'System Error', error, guild, user
     // Abaikan error transient jaringan server Lavalink publik atau timeout interaksi Discord
     if (
       errMsg.includes('does not provide any /v4/info') ||
+      errMsg.includes('The node is not connected to the Lavalink Server') ||
       errMsg.includes('Proxy error') ||
       errMsg.includes('Socket got terminated') ||
       errMsg.includes('Too many websocket connections') ||

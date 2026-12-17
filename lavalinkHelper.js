@@ -1,4 +1,4 @@
-const { LavalinkManager } = require('lavalink-client');
+const { LavalinkManager, LavalinkNode } = require('lavalink-client');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -7,6 +7,55 @@ const {
   MessageFlags,
 } = require('discord.js');
 const { isPatroliActive } = require('./patroliHelper');
+
+// Patch bug internal lavalink-client v2.11.0 agar tidak menyebabkan spam Unhandled Rejection / Uncaught Exception:
+// 1. LavalinkNode.open: race condition saat this.socket sudah null ketika event 'open' berjalan -> TypeError: Cannot read properties of null (reading 'on')
+// 2. LavalinkNode.error: memanggil this.socket.close(500, ...) padahal 500 bukan kode WebSocket valid -> TypeError: First argument must be a valid error code number
+if (LavalinkNode?.prototype && !LavalinkNode.prototype.__flybotPatched) {
+  const origOpen = LavalinkNode.prototype.open;
+  LavalinkNode.prototype.open = async function patchedOpen(...args) {
+    if (!this.socket) return;
+    try {
+      return await origOpen.apply(this, args);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      if (
+        msg.includes("Cannot read properties of null") ||
+        msg.includes("does not provide any /v4/info") ||
+        msg.includes("does not provide any /v3/info")
+      ) {
+        console.warn(`[LAVALINK v4] Node '${this.id}' open dilewati (${msg}), menunggu reconnect...`);
+        return;
+      }
+      throw err;
+    }
+  };
+
+  LavalinkNode.prototype.error = function patchedError(error) {
+    if (!error) return;
+    this.NodeManager.emit('error', this, error);
+    this.reconnectionState = 'IDLE';
+    if (this.options?.closeOnError) {
+      if (this.heartBeatInterval) clearInterval(this.heartBeatInterval);
+      if (this.pingTimeout) clearTimeout(this.pingTimeout);
+      try {
+        if (this.socket && this.socket.readyState <= 1) {
+          this.socket.close(4000, 'Node-Error - Force Reconnect');
+        } else {
+          this.socket?.terminate?.();
+        }
+      } catch (_) {
+        try {
+          this.socket?.terminate?.();
+        } catch (__) {}
+      }
+      return;
+    }
+    this.reconnect();
+  };
+
+  LavalinkNode.prototype.__flybotPatched = true;
+}
 
 /**
  * Format durasi milidetik ke bentuk string mm:ss atau hh:mm:ss
